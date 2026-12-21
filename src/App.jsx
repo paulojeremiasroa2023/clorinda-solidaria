@@ -1224,7 +1224,7 @@ export default function App() {
                       onClick={() => setMostrandoCierre(true)}
                       className="text-xs font-semibold text-slate-600 hover:text-slate-900 py-1"
                     >
-                      ✅ Ya se solucionó (Baja)
+                      🗑️ Borrar mi publicación
                     </button>
                     <button
                       onClick={() => reportarPunto(puntoActivo)}
