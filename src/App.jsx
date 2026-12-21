@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { createClient } from '@supabase/supabase-js';
 
@@ -69,16 +69,47 @@ const formatearFechaHora = (fecha) => {
   }
 };
 
+const distanciaKm = (lat1, lng1, lat2, lng2) => {
+  const toRad = (v) => (v * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const formatearDistancia = (km) => {
+  if (km == null || Number.isNaN(km)) return '';
+  return km < 1 ? `A ${Math.round(km * 1000)} m` : `A ${km.toFixed(1)} km`;
+};
+
 export default function App() {
   const mapDivRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef(null);
+  const userMarkerRef = useRef(null);
   const eligiendoRef = useRef(false);
+  const pendingPuntoIdRef = useRef(null);
 
   const [puntos, setPuntos] = useState([]);
+  const [donaciones, setDonaciones] = useState([]);
+  const [rendiciones, setRendiciones] = useState([]);
+  const [cargandoDatos, setCargandoDatos] = useState(true);
+
+  // Navegación y filtros
+  const [vista, setVista] = useState('mapa'); // 'mapa' | 'lista'
   const [filtro, setFiltro] = useState('todos');
-  const [totalDonado, setTotalDonado] = useState(0);
+  const [soloSinAtender, setSoloSinAtender] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
+  const [ordenLista, setOrdenLista] = useState('recientes'); // 'recientes' | 'cercanos'
+  const [miUbicacion, setMiUbicacion] = useState(null);
+  const [buscandoMiUbic, setBuscandoMiUbic] = useState(false);
+
+  // Banner y PWA install prompt
   const [avisoDonacion, setAvisoDonacion] = useState('');
+  const [installPrompt, setInstallPrompt] = useState(null);
 
   // Tarjeta del punto seleccionado
   const [puntoActivo, setPuntoActivo] = useState(null);
@@ -86,12 +117,15 @@ export default function App() {
   const [ultimos4, setUltimos4] = useState('');
   const [cerrandoPunto, setCerrandoPunto] = useState(false);
 
+  // Modales
   const [modalForm, setModalForm] = useState(false);
   const [modalDonar, setModalDonar] = useState(false);
   const [modalEmerg, setModalEmerg] = useState(false);
+  const [modalTransparencia, setModalTransparencia] = useState(false);
   const [modalAdmin, setModalAdmin] = useState(false);
   const [eligiendoMapa, setEligiendoMapa] = useState(false);
 
+  // Form publicar y donar
   const [guardando, setGuardando] = useState(false);
   const [cargandoGps, setCargandoGps] = useState(false);
   const [montoDonar, setMontoDonar] = useState('5000');
@@ -101,9 +135,14 @@ export default function App() {
   // Panel Admin
   const [pinInput, setPinInput] = useState('');
   const [adminOk, setAdminOk] = useState(false);
+  const [adminTab, setAdminTab] = useState('puntos'); // 'puntos' | 'donaciones' | 'rendiciones'
   const [adminCargando, setAdminCargando] = useState(false);
   const [aliasMonto, setAliasMonto] = useState('');
   const [aliasDonante, setAliasDonante] = useState('');
+  const [rendTitulo, setRendTitulo] = useState('');
+  const [rendDetalle, setRendDetalle] = useState('');
+  const [rendMonto, setRendMonto] = useState('');
+  const [rendUrl, setRendUrl] = useState('');
 
   const [form, setForm] = useState({
     categoria: 'ayuda',
@@ -114,25 +153,67 @@ export default function App() {
     lng: null,
   });
 
+  const totalDonado = useMemo(
+    () => donaciones.reduce((acc, d) => acc + Number(d.monto || 0), 0),
+    [donaciones]
+  );
+
+  const totalRendido = useMemo(
+    () => rendiciones.reduce((acc, r) => acc + Number(r.monto || 0), 0),
+    [rendiciones]
+  );
+
   const cargarDatos = async () => {
-    const [{ data: pts }, { data: dons }] = await Promise.all([
-      supabase
-        .from('puntos_ayuda')
-        .select('*')
-        .eq('estado', 'pendiente')
-        .order('created_at', { ascending: false }),
-      supabase.from('donaciones').select('monto'),
-    ]);
-    if (pts) setPuntos(pts.filter(estaVigente));
-    if (dons) {
-      const suma = dons.reduce((acc, d) => acc + Number(d.monto || 0), 0);
-      setTotalDonado(suma);
+    try {
+      const [{ data: pts }, { data: dons }, { data: rends }] = await Promise.all([
+        supabase
+          .from('puntos_ayuda')
+          .select('*')
+          .eq('estado', 'pendiente')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('donaciones')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('rendiciones')
+          .select('*')
+          .order('created_at', { ascending: false }),
+      ]);
+
+      if (pts) {
+        const vigentes = pts.filter(estaVigente);
+        setPuntos(vigentes);
+
+        // Deep link ?punto=<id>
+        if (pendingPuntoIdRef.current) {
+          const match = vigentes.find((p) => String(p.id) === String(pendingPuntoIdRef.current));
+          pendingPuntoIdRef.current = null;
+          if (match) {
+            setVista('mapa');
+            setPuntoActivo(match);
+            setTimeout(() => {
+              mapRef.current?.setView([match.lat, match.lng], 16);
+            }, 250);
+          }
+        }
+      }
+      if (dons) setDonaciones(dons);
+      if (rends) setRendiciones(rends);
+    } finally {
+      setCargandoDatos(false);
     }
   };
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const est = params.get('donacion');
+    const puntoParam = params.get('punto');
+
+    if (puntoParam) {
+      pendingPuntoIdRef.current = puntoParam;
+    }
+
     if (est === 'ok') {
       setAvisoDonacion('¡Gracias por tu donación! En unos segundos se suma al contador.');
       window.history.replaceState({}, '', window.location.pathname);
@@ -141,11 +222,57 @@ export default function App() {
       window.history.replaceState({}, '', window.location.pathname);
     }
 
+    const onBeforeInstall = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+
     cargarDatos();
     const timer = setInterval(cargarDatos, 30000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    };
   }, []);
 
+  // Botón Atrás de Android: cierra modales/tarjetas antes de salir de la web
+  const hayOverlayAbierto =
+    modalForm ||
+    modalDonar ||
+    modalEmerg ||
+    modalTransparencia ||
+    modalAdmin ||
+    eligiendoMapa ||
+    Boolean(puntoActivo);
+
+  useEffect(() => {
+    if (hayOverlayAbierto && !window.history.state?.overlay) {
+      window.history.pushState({ overlay: true }, '');
+    }
+  }, [hayOverlayAbierto]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (eligiendoRef.current) {
+        eligiendoRef.current = false;
+        setEligiendoMapa(false);
+        setModalForm(true);
+        return;
+      }
+      setModalForm(false);
+      setModalDonar(false);
+      setModalEmerg(false);
+      setModalTransparencia(false);
+      setModalAdmin(false);
+      setPuntoActivo(null);
+      setMostrandoCierre(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Inicializar mapa Leaflet
   useEffect(() => {
     if (!mapDivRef.current || mapRef.current) return;
     const map = L.map(mapDivRef.current, { zoomControl: false }).setView(CLORINDA, 13);
@@ -159,10 +286,7 @@ export default function App() {
 
     map.on('click', (e) => {
       if (eligiendoRef.current) {
-        setForm((prev) => ({ ...prev, lat: e.latlng.lat, lng: e.latlng.lng }));
-        eligiendoRef.current = false;
-        setEligiendoMapa(false);
-        setModalForm(true);
+        map.panTo(e.latlng);
       } else {
         setPuntoActivo(null);
       }
@@ -174,14 +298,42 @@ export default function App() {
     };
   }, []);
 
+  // Recalcular tamaño al volver a la vista Mapa
+  useEffect(() => {
+    if (vista === 'mapa') {
+      setTimeout(() => mapRef.current?.invalidateSize(), 100);
+    }
+  }, [vista]);
+
+  // Lista filtrada
+  const puntosFiltrados = useMemo(() => {
+    const q = busqueda.trim().toLowerCase();
+    let res = puntos.filter((p) => {
+      if (filtro !== 'todos' && p.categoria !== filtro) return false;
+      if (soloSinAtender && (Number(p.contactos) || 0) > 0) return false;
+      if (q) {
+        const texto = `${p.titulo || ''} ${p.descripcion || ''}`.toLowerCase();
+        if (!texto.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (ordenLista === 'cercanos' && miUbicacion) {
+      res = [...res].sort(
+        (a, b) =>
+          distanciaKm(miUbicacion.lat, miUbicacion.lng, a.lat, a.lng) -
+          distanciaKm(miUbicacion.lat, miUbicacion.lng, b.lat, b.lng)
+      );
+    }
+    return res;
+  }, [puntos, filtro, soloSinAtender, busqueda, ordenLista, miUbicacion]);
+
+  // Dibujar pines en el mapa
   useEffect(() => {
     if (!markersRef.current) return;
     markersRef.current.clearLayers();
 
-    const filtrados =
-      filtro === 'todos' ? puntos : puntos.filter((p) => p.categoria === filtro);
-
-    filtrados.forEach((p) => {
+    puntosFiltrados.forEach((p) => {
       const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
       const yaContactado = (Number(p.contactos) || 0) > 0;
       const borde = p.categoria === 'ayuda' && yaContactado ? '#facc15' : '#ffffff';
@@ -201,32 +353,76 @@ export default function App() {
 
       const marker = L.marker([p.lat, p.lng], { icon });
       marker.on('click', () => {
+        if (eligiendoRef.current) return;
         setMostrandoCierre(false);
         setUltimos4('');
         setPuntoActivo(p);
       });
       marker.addTo(markersRef.current);
     });
-  }, [puntos, filtro]);
+  }, [puntosFiltrados]);
 
-  const obtenerGPS = () => {
+  // Dibujar punto azul de mi ubicación
+  useEffect(() => {
+    if (!mapRef.current || !miUbicacion) return;
+    if (userMarkerRef.current) {
+      userMarkerRef.current.remove();
+    }
+    const dot = L.divIcon({
+      className: '',
+      html: '<div style="width:16px;height:16px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,0.28);"></div>',
+      iconSize: [16, 16],
+      iconAnchor: [8, 8],
+    });
+    userMarkerRef.current = L.marker([miUbicacion.lat, miUbicacion.lng], {
+      icon: dot,
+      interactive: false,
+    }).addTo(mapRef.current);
+  }, [miUbicacion]);
+
+  const irAMiUbicacion = (ordenarPorCercania = false) => {
     if (!navigator.geolocation) {
-      alert('Tu celular no permite GPS aquí. Elegí el punto tocando el mapa.');
+      alert('Tu navegador no permite usar GPS aquí.');
+      return;
+    }
+    setBuscandoMiUbic(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const ubic = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setMiUbicacion(ubic);
+        setBuscandoMiUbic(false);
+        if (ordenarPorCercania) {
+          setOrdenLista('cercanos');
+        } else {
+          setVista('mapa');
+          mapRef.current?.setView([ubic.lat, ubic.lng], 15);
+        }
+      },
+      () => {
+        setBuscandoMiUbic(false);
+        alert('No pudimos obtener tu ubicación. Revisá el permiso de GPS en Chrome.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const obtenerGPSForm = () => {
+    if (!navigator.geolocation) {
+      alert('Tu celular no permite GPS aquí. Elegí el punto moviendo el mapa.');
       return;
     }
     setCargandoGps(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setForm((prev) => ({
-          ...prev,
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        }));
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        setForm((prev) => ({ ...prev, lat, lng }));
+        setMiUbicacion({ lat, lng });
         setCargandoGps(false);
       },
       () => {
         setCargandoGps(false);
-        alert('No pudimos leer tu GPS. Tocá "Tocar mapa" para marcar tu ubicación.');
+        alert('No pudimos leer tu GPS. Tocá "Elegir en mapa" para marcar la esquina.');
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -237,26 +433,70 @@ export default function App() {
     setEligiendoMapa(true);
     setModalForm(false);
     setPuntoActivo(null);
+    setVista('mapa');
+    setTimeout(() => {
+      mapRef.current?.invalidateSize();
+      if (form.lat && form.lng) {
+        mapRef.current?.setView([form.lat, form.lng], 16);
+      }
+    }, 100);
+  };
+
+  const confirmarUbicacionMira = () => {
+    if (!mapRef.current) return;
+    const c = mapRef.current.getCenter();
+    setForm((prev) => ({ ...prev, lat: c.lat, lng: c.lng }));
+    eligiendoRef.current = false;
+    setEligiendoMapa(false);
+    setModalForm(true);
   };
 
   const guardarPunto = async (e) => {
     e.preventDefault();
-    if (!form.lat || !form.lng) {
-      alert('Primero marcá tu ubicación con GPS o tocando el mapa.');
+    if (guardando) return;
+
+    const lastTs = Number(localStorage.getItem('clo_last_pub') || 0);
+    if (Date.now() - lastTs < 30000) {
+      alert('Esperá 30 segundos antes de cargar otra publicación para evitar duplicados.');
       return;
     }
+
+    if (!form.lat || !form.lng) {
+      alert('Primero marcá tu ubicación con GPS o eligiendo en el mapa.');
+      return;
+    }
+    if (form.titulo.trim().length < 4) {
+      alert('Escribí un título un poco más descriptivo.');
+      return;
+    }
+    if (form.telefono.replace(/\D/g, '').length < 7) {
+      alert('Ingresá un número de WhatsApp válido (con característica, ej: 3718...).');
+      return;
+    }
+
     setGuardando(true);
-    const { error } = await supabase.from('puntos_ayuda').insert([form]);
+    const { error } = await supabase.from('puntos_ayuda').insert([
+      {
+        ...form,
+        titulo: form.titulo.trim(),
+        descripcion: form.descripcion.trim(),
+        telefono: form.telefono.trim(),
+      },
+    ]);
     setGuardando(false);
+
     if (error) {
       alert('Error al guardar: ' + (error.message || 'Intentá de nuevo.'));
       return;
     }
+
+    localStorage.setItem('clo_last_pub', String(Date.now()));
     const { lat, lng } = form;
     setForm({ categoria: 'ayuda', titulo: '', descripcion: '', telefono: '', lat: null, lng: null });
     setModalForm(false);
+    setVista('mapa');
     await cargarDatos();
-    mapRef.current?.setView([lat, lng], 15);
+    setTimeout(() => mapRef.current?.setView([lat, lng], 15), 150);
   };
 
   const registrarContacto = (p) => {
@@ -303,6 +543,40 @@ export default function App() {
     }
   };
 
+  const compartirPunto = (p) => {
+    const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
+    const url = `${window.location.origin}/?punto=${p.id}`;
+    const texto = encodeURIComponent(
+      `${cat.emoji} *${cat.label} — Clorinda Solidaria*\n` +
+      `*${p.titulo}*\n` +
+      `${p.descripcion}\n\n` +
+      `📍 Ver ubicación y WhatsApp directo acá 👉 ${url}`
+    );
+    window.open(`https://wa.me/?text=${texto}`, '_blank');
+  };
+
+  const compartirMapaGeneral = () => {
+    const url = window.location.origin;
+    const texto = encodeURIComponent(
+      `🌊 *Mapa Solidario Clorinda — Emergencia Hídrica*\n\n` +
+      `Acá podés ver y cargar en el mapa:\n` +
+      `🆘 Pedidos de ayuda y evacuación\n` +
+      `🚚 Fletes y mudanzas gratis\n` +
+      `🏠 Alquileres / alojamiento\n` +
+      `🐾 Refugios para animales\n` +
+      `🏥 Atención médica gratis y puntos de acopio\n\n` +
+      `Entrá acá y compartilo 👉 ${url}`
+    );
+    window.open(`https://wa.me/?text=${texto}`, '_blank');
+  };
+
+  const instalarApp = async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
+  };
+
   const iniciarDonacionMP = async () => {
     const montoNum = Number(montoDonar);
     if (!montoNum || montoNum < 100) {
@@ -333,21 +607,6 @@ export default function App() {
     navigator.clipboard.writeText(ALIAS_DONACION);
     setCopiado(true);
     setTimeout(() => setCopiado(false), 2500);
-  };
-
-  const compartirWhatsApp = () => {
-    const url = window.location.origin;
-    const texto = encodeURIComponent(
-      `🌊 *Mapa Solidario Clorinda — Emergencia Hídrica*\n\n` +
-      `Acá podés ver y cargar en el mapa:\n` +
-      `🆘 Pedidos de ayuda y evacuación\n` +
-      `🚚 Fletes y mudanzas gratis\n` +
-      `🏠 Alquileres / alojamiento\n` +
-      `🐾 Refugios para animales\n` +
-      `🏥 Atención médica gratis y puntos de acopio\n\n` +
-      `Entrá acá y compartilo 👉 ${url}`
-    );
-    window.open(`https://wa.me/?text=${texto}`, '_blank');
   };
 
   const llamarAdmin = async (payload) => {
@@ -393,6 +652,37 @@ export default function App() {
     }
   };
 
+  const eliminarDonacionAdmin = async (id) => {
+    if (!confirm('¿Borrar esta donación del contador?')) return;
+    const ok = await llamarAdmin({ action: 'eliminar_donacion', donacionId: id });
+    if (ok) await cargarDatos();
+  };
+
+  const registrarRendicion = async (e) => {
+    e.preventDefault();
+    const ok = await llamarAdmin({
+      action: 'agregar_rendicion',
+      titulo: rendTitulo,
+      detalle: rendDetalle,
+      monto: Number(rendMonto) || 0,
+      comprobante_url: rendUrl,
+    });
+    if (ok) {
+      setRendTitulo('');
+      setRendDetalle('');
+      setRendMonto('');
+      setRendUrl('');
+      await cargarDatos();
+      alert('¡Rendición publicada en Transparencia!');
+    }
+  };
+
+  const eliminarRendicionAdmin = async (id) => {
+    if (!confirm('¿Borrar esta rendición?')) return;
+    const ok = await llamarAdmin({ action: 'eliminar_rendicion', rendicionId: id });
+    if (ok) await cargarDatos();
+  };
+
   const marcarResueltoAdmin = async (id) => {
     const ok = await llamarAdmin({ action: 'resolver_punto', puntoId: id });
     if (ok) {
@@ -401,206 +691,461 @@ export default function App() {
     }
   };
 
+  const abrirEnMapa = (p) => {
+    setVista('mapa');
+    setMostrandoCierre(false);
+    setUltimos4('');
+    setPuntoActivo(p);
+    setTimeout(() => {
+      mapRef.current?.invalidateSize();
+      mapRef.current?.setView([p.lat, p.lng], 16);
+    }, 120);
+  };
+
   const catActiva = puntoActivo ? CATEGORIAS[puntoActivo.categoria] || CATEGORIAS.ayuda : null;
   const telActivo = puntoActivo ? limpiarTel(puntoActivo.telefono) : '';
   const msgWaActivo = puntoActivo
     ? encodeURIComponent(`Hola, te escribo desde el mapa Clorinda Solidaria por: ${puntoActivo.titulo}`)
     : '';
+  const distActiva =
+    puntoActivo && miUbicacion
+      ? formatearDistancia(distanciaKm(miUbicacion.lat, miUbicacion.lng, puntoActivo.lat, puntoActivo.lng))
+      : '';
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden">
+    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-slate-100">
       {/* Barra superior */}
-      <header className="bg-slate-900 text-white px-3 py-2 flex items-center justify-between gap-2 shadow z-[1000]">
-        <div className="min-w-0">
+      <header className="bg-slate-900 text-white px-3 py-2 flex items-center justify-between gap-2 shadow z-[1000] shrink-0">
+        <button
+          onClick={() => setModalTransparencia(true)}
+          className="min-w-0 text-left"
+          title="Ver transparencia y donaciones"
+        >
           <h1 className="font-bold text-sm sm:text-base leading-tight truncate">🌊 Clorinda Solidaria</h1>
-          <p className="text-[11px] text-emerald-400 font-semibold">
-            Recaudado: ${totalDonado.toLocaleString('es-AR')}
+          <p className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
+            <span>Recaudado: ${totalDonado.toLocaleString('es-AR')}</span>
+            <span className="underline text-[10px] text-emerald-200">ver detalle</span>
           </p>
-        </div>
+        </button>
+
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => setModalDonar(true)}
-            className="bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold px-2.5 py-2 rounded-lg"
+            className="bg-sky-500 active:bg-sky-600 text-white text-xs font-bold px-2.5 py-2 rounded-lg"
           >
             💙 Donar
           </button>
           <button
             onClick={() => { setPuntoActivo(null); setModalForm(true); }}
-            className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-2.5 py-2 rounded-lg"
+            className="bg-red-600 active:bg-red-700 text-white text-xs font-bold px-2.5 py-2 rounded-lg"
           >
             + Publicar
           </button>
           <button
             onClick={() => setModalAdmin(true)}
             title="Panel administrador"
-            className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-2 py-2 rounded-lg"
+            className="bg-slate-800 active:bg-slate-700 text-slate-300 text-xs px-2 py-2 rounded-lg"
           >
             ⚙️
           </button>
         </div>
       </header>
 
+      {/* Banner instalar PWA en Android Chrome */}
+      {installPrompt && (
+        <div className="bg-sky-950 text-sky-100 text-xs px-3 py-1.5 flex items-center justify-between gap-2 z-[1500] shrink-0">
+          <span>📲 Instalá el mapa en tu inicio para abrirlo en 1 toque</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={instalarApp}
+              className="bg-sky-500 text-white font-bold px-2.5 py-1 rounded-md text-[11px]"
+            >
+              Instalar
+            </button>
+            <button onClick={() => setInstallPrompt(null)} className="px-1 text-sky-300">✕</button>
+          </div>
+        </div>
+      )}
+
       {/* Banner post-donación */}
       {avisoDonacion && (
-        <div className="bg-emerald-600 text-white text-xs font-semibold px-3 py-2 flex justify-between items-center z-[1500]">
+        <div className="bg-emerald-600 text-white text-xs font-semibold px-3 py-2 flex justify-between items-center z-[1500] shrink-0">
           <span>✅ {avisoDonacion}</span>
           <button onClick={() => setAvisoDonacion('')} className="ml-2 font-bold">✕</button>
         </div>
       )}
 
-      {/* Filtros rápidos */}
-      <div className="bg-white border-b px-2 py-2 flex gap-1.5 overflow-x-auto z-[1000]">
-        <button
-          onClick={() => setFiltro('todos')}
-          className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold border ${
-            filtro === 'todos' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
-          }`}
-        >
-          Todos ({puntos.length})
-        </button>
-        {Object.entries(CATEGORIAS).map(([key, c]) => (
+      {/* Barra de vista (Mapa / Lista) + Filtros */}
+      <div className="bg-white border-b px-2 py-2 space-y-2 z-[1000] shrink-0">
+        <div className="flex items-center gap-1.5">
+          <div className="flex bg-slate-100 p-0.5 rounded-lg border shrink-0">
+            <button
+              onClick={() => setVista('mapa')}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold ${
+                vista === 'mapa' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              🗺️ Mapa
+            </button>
+            <button
+              onClick={() => { setPuntoActivo(null); setVista('lista'); }}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold ${
+                vista === 'lista' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              📋 Lista ({puntosFiltrados.length})
+            </button>
+          </div>
+
+          <input
+            type="search"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            placeholder="Buscar barrio, flete, remedio..."
+            className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white focus:border-slate-400"
+          />
+
           <button
-            key={key}
-            onClick={() => setFiltro(key)}
-            className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold border ${
-              filtro === key ? 'text-white' : 'bg-slate-100 text-slate-700'
+            onClick={() => setSoloSinAtender((v) => !v)}
+            className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+              soloSinAtender
+                ? 'bg-red-600 text-white border-red-600'
+                : 'bg-white text-slate-700 border-slate-300'
             }`}
-            style={filtro === key ? { backgroundColor: c.color } : {}}
           >
-            {c.emoji} {c.label}
+            🔴 Sin atender
           </button>
-        ))}
+        </div>
+
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+          <button
+            onClick={() => setFiltro('todos')}
+            className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold border ${
+              filtro === 'todos' ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-100 text-slate-700'
+            }`}
+          >
+            Todos ({puntos.length})
+          </button>
+          {Object.entries(CATEGORIAS).map(([key, c]) => (
+            <button
+              key={key}
+              onClick={() => setFiltro(key)}
+              className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold border ${
+                filtro === key ? 'text-white border-transparent' : 'bg-slate-100 text-slate-700'
+              }`}
+              style={filtro === key ? { backgroundColor: c.color } : {}}
+            >
+              {c.emoji} {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Aviso de selección en el mapa */}
+      {/* Aviso superior de mira fija al centro */}
       {eligiendoMapa && (
-        <div className="bg-amber-400 text-slate-950 text-center py-2 px-3 text-xs font-bold z-[1500] flex justify-between items-center">
-          <span>👆 Tocá en el mapa el lugar exacto o la esquina</span>
-          <button
-            onClick={() => {
-              eligiendoRef.current = false;
-              setEligiendoMapa(false);
-              setModalForm(true);
-            }}
-            className="bg-slate-900 text-white px-2 py-1 rounded text-[11px]"
-          >
-            Cancelar
-          </button>
+        <div className="bg-amber-400 text-slate-950 text-center py-2 px-3 text-xs font-bold z-[1500] shrink-0">
+          🎯 Mové el mapa hasta que el pin rojo quede en tu esquina y tocá Confirmar
         </div>
       )}
 
-      {/* Contenedor del Mapa + Botones flotantes */}
-      <div className="relative flex-1">
-        <div ref={mapDivRef} className="w-full h-full" />
+      {/* Área principal */}
+      <div className="relative flex-1 overflow-hidden">
+        {/* Vista Mapa (siempre montada para no perder zoom ni pines) */}
+        <div className={`w-full h-full relative ${vista === 'mapa' ? 'block' : 'hidden'}`}>
+          <div ref={mapDivRef} className="w-full h-full" />
 
-        {!puntoActivo && (
-          <div className="absolute bottom-4 left-3 right-3 flex justify-between items-center pointer-events-none z-[1000]">
-            <button
-              onClick={() => setModalEmerg(true)}
-              className="pointer-events-auto bg-slate-900/95 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg border border-slate-700"
-            >
-              🚨 Emergencias
-            </button>
-            <button
-              onClick={compartirWhatsApp}
-              className="pointer-events-auto bg-emerald-600 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg"
-            >
-              📲 Compartir mapa
-            </button>
-          </div>
-        )}
-
-        {/* Tarjeta inferior al tocar un pin */}
-        {puntoActivo && catActiva && (
-          <div className="absolute bottom-3 left-2 right-2 sm:left-auto sm:right-3 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 z-[1400] space-y-3">
-            <div className="flex justify-between items-start gap-2">
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span
-                    className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-full text-white"
-                    style={{ backgroundColor: catActiva.color }}
-                  >
-                    {catActiva.emoji} {catActiva.label}
-                  </span>
+          {/* Mira fija al centro cuando se elige ubicación */}
+          {eligiendoMapa && (
+            <>
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-[1200]">
+                <div className="-translate-y-4 flex flex-col items-center">
+                  <div className="bg-red-600 text-white w-10 h-10 rounded-full border-4 border-white shadow-xl flex items-center justify-center text-lg">
+                    📍
+                  </div>
+                  <div className="w-2.5 h-2.5 rounded-full bg-slate-900/50 mt-1" />
                 </div>
-                <h3 className="font-bold text-base mt-1 leading-snug">{puntoActivo.titulo}</h3>
-                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                  🕒 {formatearFechaHora(puntoActivo.created_at)} • {tiempoAtras(puntoActivo.created_at)}
-                </p>
+              </div>
+
+              <div className="absolute bottom-5 left-3 right-3 flex gap-2 z-[1500]">
+                <button
+                  onClick={() => {
+                    eligiendoRef.current = false;
+                    setEligiendoMapa(false);
+                    setModalForm(true);
+                  }}
+                  className="bg-white text-slate-800 border border-slate-300 font-bold text-xs py-3 px-4 rounded-xl shadow-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={confirmarUbicacionMira}
+                  className="flex-1 bg-slate-900 text-white font-bold text-xs py-3 px-4 rounded-xl shadow-lg"
+                >
+                  ✅ Confirmar esta ubicación
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Controles flotantes del mapa */}
+          {!eligiendoMapa && !puntoActivo && (
+            <>
+              <div className="absolute top-3 right-3 flex flex-col gap-2 z-[1000]">
+                <button
+                  onClick={() => irAMiUbicacion(false)}
+                  title="Centrar en mi ubicación"
+                  className="bg-white text-slate-800 border border-slate-300 w-10 h-10 rounded-full shadow-md flex items-center justify-center text-base font-bold active:scale-95"
+                >
+                  {buscandoMiUbic ? '⏳' : '🎯'}
+                </button>
+                <button
+                  onClick={() => mapRef.current?.setView(CLORINDA, 13)}
+                  title="Centrar en Clorinda"
+                  className="bg-white text-slate-800 border border-slate-300 w-10 h-10 rounded-full shadow-md flex items-center justify-center text-sm font-bold active:scale-95"
+                >
+                  🗺️
+                </button>
+              </div>
+
+              <div className="absolute bottom-4 left-3 right-3 flex justify-between items-center gap-2 pointer-events-none z-[1000]">
+                <div className="flex gap-1.5 pointer-events-auto">
+                  <button
+                    onClick={() => setModalEmerg(true)}
+                    className="bg-slate-900/95 text-white text-xs font-bold px-3 py-2.5 rounded-full shadow-lg border border-slate-700"
+                  >
+                    🚨 Emergencias
+                  </button>
+                  <button
+                    onClick={() => setModalTransparencia(true)}
+                    className="bg-white/95 text-slate-900 text-xs font-bold px-3 py-2.5 rounded-full shadow-lg border border-slate-300"
+                  >
+                    📊 Cuentas
+                  </button>
+                </div>
+                <button
+                  onClick={compartirMapaGeneral}
+                  className="pointer-events-auto bg-emerald-600 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg"
+                >
+                  📲 Compartir
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Tarjeta inferior al tocar un pin */}
+          {puntoActivo && catActiva && !eligiendoMapa && (
+            <div className="absolute bottom-3 left-2 right-2 sm:left-auto sm:right-3 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 z-[1400] space-y-3">
+              <div className="flex justify-between items-start gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-full text-white"
+                      style={{ backgroundColor: catActiva.color }}
+                    >
+                      {catActiva.emoji} {catActiva.label}
+                    </span>
+                    {distActiva && (
+                      <span className="text-[11px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full">
+                        {distActiva}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-bold text-base mt-1 leading-snug">{puntoActivo.titulo}</h3>
+                  <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                    🕒 {formatearFechaHora(puntoActivo.created_at)} • {tiempoAtras(puntoActivo.created_at)}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setPuntoActivo(null)}
+                  className="text-slate-400 hover:text-slate-700 font-bold px-1.5 py-0.5 text-base"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <p className="text-sm text-slate-700 leading-snug select-text">{puntoActivo.descripcion}</p>
+
+              {(Number(puntoActivo.contactos) || 0) > 0 && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold px-2.5 py-1.5 rounded-lg">
+                  🟡 {puntoActivo.contactos}{' '}
+                  {Number(puntoActivo.contactos) === 1 ? 'persona ya contactó' : 'personas ya contactaron'}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${puntoActivo.lat},${puntoActivo.lng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bg-blue-700 text-white text-center py-2.5 px-1.5 rounded-xl font-bold text-xs"
+                >
+                  📍 Maps
+                </a>
+                {telActivo && (
+                  <a
+                    href={`https://wa.me/${telActivo}?text=${msgWaActivo}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => registrarContacto(puntoActivo)}
+                    className="bg-emerald-600 text-white text-center py-2.5 px-1.5 rounded-xl font-bold text-xs"
+                  >
+                    💬 WhatsApp
+                  </a>
+                )}
+                <button
+                  onClick={() => compartirPunto(puntoActivo)}
+                  className="bg-slate-800 text-white text-center py-2.5 px-1.5 rounded-xl font-bold text-xs"
+                >
+                  📲 Enviar
+                </button>
+              </div>
+
+              <div className="border-t pt-2">
+                {!mostrandoCierre ? (
+                  <button
+                    onClick={() => setMostrandoCierre(true)}
+                    className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800 py-1"
+                  >
+                    ✅ ¿Ya se solucionó? Sacar del mapa
+                  </button>
+                ) : (
+                  <form onSubmit={cerrarMiPunto} className="space-y-2">
+                    <p className="text-[11px] text-slate-600 font-medium">
+                      Ingresá los <strong>últimos 4 números</strong> del WhatsApp publicado para darlo de baja:
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="tel"
+                        maxLength={4}
+                        required
+                        placeholder="Ej: 4433"
+                        value={ultimos4}
+                        onChange={(e) => setUltimos4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        className="flex-1 border rounded-lg px-3 py-1.5 text-sm font-mono tracking-widest"
+                      />
+                      <button
+                        type="submit"
+                        disabled={cerrandoPunto}
+                        className="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+                      >
+                        {cerrandoPunto ? '...' : 'Confirmar'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Vista Lista (ideal cuando hay muchos pedidos en el mismo barrio) */}
+        {vista === 'lista' && (
+          <div className="w-full h-full overflow-y-auto p-3 pb-20 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex gap-1.5">
+                <button
+                  onClick={() => setOrdenLista('recientes')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                    ordenLista === 'recientes' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  🕒 Más recientes
+                </button>
+                <button
+                  onClick={() => {
+                    if (miUbicacion) setOrdenLista('cercanos');
+                    else irAMiUbicacion(true);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                    ordenLista === 'cercanos' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  {buscandoMiUbic ? '⏳ GPS...' : '🎯 Más cercanos'}
+                </button>
               </div>
               <button
-                onClick={() => setPuntoActivo(null)}
-                className="text-slate-400 hover:text-slate-700 font-bold px-1.5 py-0.5 text-base"
+                onClick={cargarDatos}
+                className="text-xs font-bold text-slate-600 bg-white border px-2.5 py-1 rounded-lg"
               >
-                ✕
+                🔄 Actualizar
               </button>
             </div>
 
-            <p className="text-sm text-slate-600 leading-snug">{puntoActivo.descripcion}</p>
+            {cargandoDatos && (
+              <p className="text-center text-xs text-slate-500 py-8">Cargando publicaciones...</p>
+            )}
 
-            {(Number(puntoActivo.contactos) || 0) > 0 && (
-              <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold px-2.5 py-1.5 rounded-lg">
-                🟡 {puntoActivo.contactos}{' '}
-                {Number(puntoActivo.contactos) === 1 ? 'persona ya contactó' : 'personas ya contactaron'}
+            {!cargandoDatos && puntosFiltrados.length === 0 && (
+              <div className="bg-white rounded-2xl border p-6 text-center space-y-2">
+                <p className="text-sm font-bold text-slate-700">No hay publicaciones con este filtro</p>
+                <p className="text-xs text-slate-500">
+                  Probá limpiar el buscador o tocá <strong>+ Publicar</strong> para cargar el primer punto.
+                </p>
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
-              <a
-                href={`https://www.google.com/maps/dir/?api=1&destination=${puntoActivo.lat},${puntoActivo.lng}`}
-                target="_blank"
-                rel="noreferrer"
-                className="bg-blue-700 text-white text-center py-2.5 px-2 rounded-xl font-bold text-xs"
-              >
-                📍 Google Maps
-              </a>
-              {telActivo && (
-                <a
-                  href={`https://wa.me/${telActivo}?text=${msgWaActivo}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => registrarContacto(puntoActivo)}
-                  className="bg-emerald-600 text-white text-center py-2.5 px-2 rounded-xl font-bold text-xs"
-                >
-                  💬 WhatsApp
-                </a>
-              )}
-            </div>
+            {puntosFiltrados.map((p) => {
+              const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
+              const tel = limpiarTel(p.telefono);
+              const msg = encodeURIComponent(`Hola, te escribo desde Clorinda Solidaria por: ${p.titulo}`);
+              const dist = miUbicacion
+                ? formatearDistancia(distanciaKm(miUbicacion.lat, miUbicacion.lng, p.lat, p.lng))
+                : '';
 
-            <div className="border-t pt-2">
-              {!mostrandoCierre ? (
-                <button
-                  onClick={() => setMostrandoCierre(true)}
-                  className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800 py-1"
-                >
-                  ✅ ¿Ya se solucionó? Sacar del mapa
-                </button>
-              ) : (
-                <form onSubmit={cerrarMiPunto} className="space-y-2">
-                  <p className="text-[11px] text-slate-600 font-medium">
-                    Ingresá los <strong>últimos 4 números</strong> del WhatsApp publicado para darlo de baja:
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="tel"
-                      maxLength={4}
-                      required
-                      placeholder="Ej: 4433"
-                      value={ultimos4}
-                      onChange={(e) => setUltimos4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      className="flex-1 border rounded-lg px-3 py-1.5 text-sm font-mono tracking-widest"
-                    />
-                    <button
-                      type="submit"
-                      disabled={cerrandoPunto}
-                      className="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+              return (
+                <div key={p.id} className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span
+                      className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-full text-white"
+                      style={{ backgroundColor: cat.color }}
                     >
-                      {cerrandoPunto ? '...' : 'Confirmar'}
+                      {cat.emoji} {cat.label}
+                    </span>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
+                      {dist && <span className="text-blue-700 font-bold">{dist} •</span>}
+                      <span>{formatearFechaHora(p.created_at)}</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="font-bold text-sm text-slate-900">{p.titulo}</h3>
+                    <p className="text-xs text-slate-600 mt-0.5 select-text">{p.descripcion}</p>
+                  </div>
+
+                  {(Number(p.contactos) || 0) > 0 && (
+                    <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg">
+                      🟡 {p.contactos} {Number(p.contactos) === 1 ? 'persona ya contactó' : 'personas ya contactaron'}
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    <button
+                      onClick={() => abrirEnMapa(p)}
+                      className="bg-slate-100 text-slate-800 font-bold text-xs py-2 rounded-xl border"
+                    >
+                      🗺️ Ver pin
+                    </button>
+                    {tel && (
+                      <a
+                        href={`https://wa.me/${tel}?text=${msg}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => registrarContacto(p)}
+                        className="bg-emerald-600 text-white text-center font-bold text-xs py-2 rounded-xl"
+                      >
+                        💬 WhatsApp
+                      </a>
+                    )}
+                    <button
+                      onClick={() => compartirPunto(p)}
+                      className="bg-slate-800 text-white font-bold text-xs py-2 rounded-xl"
+                    >
+                      📲 Enviar
                     </button>
                   </div>
-                </form>
-              )}
-            </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -635,33 +1180,33 @@ export default function App() {
                 Ubicación {form.lat ? '✅ Cargada' : '(Obligatoria)'}
               </p>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={obtenerGPS} className="bg-blue-600 text-white text-xs font-bold py-2 px-2 rounded-lg">
+                <button type="button" onClick={obtenerGPSForm} className="bg-blue-600 text-white text-xs font-bold py-2.5 px-2 rounded-lg">
                   {cargandoGps ? 'Buscando...' : '📍 Usar mi GPS'}
                 </button>
-                <button type="button" onClick={activarSeleccionMapa} className="bg-slate-800 text-white text-xs font-bold py-2 px-2 rounded-lg">
-                  🗺️ Tocar mapa
+                <button type="button" onClick={activarSeleccionMapa} className="bg-slate-800 text-white text-xs font-bold py-2.5 px-2 rounded-lg">
+                  🎯 Elegir en mapa
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Por seguridad, podés marcar la esquina aproximada y pasar la casa por WhatsApp.
+                Por seguridad, podés marcar la esquina aproximada y pasar la casa exacta por WhatsApp.
               </p>
             </div>
 
             <input
               required
-              placeholder="Título corto (ej: Flete gratis camioneta / Familia necesita evacuar)"
+              placeholder="Título corto (ej: Flete gratis / Familia necesita evacuar)"
               value={form.titulo}
               onChange={(e) => setForm({ ...form, titulo: e.target.value })}
-              className="w-full border rounded-lg p-2.5 text-sm"
+              className="w-full border rounded-lg p-2.5 text-sm select-text"
             />
 
             <textarea
               required
               rows={3}
-              placeholder="Detalles: barrio, horarios, cantidad de personas o animales, qué se necesita..."
+              placeholder="Detalles: barrio, horarios, cantidad de personas o mascotas, qué se necesita..."
               value={form.descripcion}
               onChange={(e) => setForm({ ...form, descripcion: e.target.value })}
-              className="w-full border rounded-lg p-2.5 text-sm"
+              className="w-full border rounded-lg p-2.5 text-sm select-text"
             />
 
             <input
@@ -670,7 +1215,7 @@ export default function App() {
               placeholder="WhatsApp (ej: 3718554433)"
               value={form.telefono}
               onChange={(e) => setForm({ ...form, telefono: e.target.value })}
-              className="w-full border rounded-lg p-2.5 text-sm"
+              className="w-full border rounded-lg p-2.5 text-sm select-text"
             />
 
             <p className="text-[11px] text-slate-500">
@@ -687,7 +1232,7 @@ export default function App() {
       {/* Modal: Donaciones */}
       {modalDonar && (
         <div className="fixed inset-0 bg-black/60 z-[2000] flex items-end sm:items-center justify-center p-2">
-          <div className="bg-white w-full max-w-md rounded-2xl p-4 space-y-4">
+          <div className="bg-white w-full max-w-md rounded-2xl p-4 space-y-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex justify-between items-center">
               <h2 className="font-bold text-base">💙 Donar para la emergencia</h2>
               <button onClick={() => setModalDonar(false)} className="text-slate-500 font-bold px-2">✕</button>
@@ -696,6 +1241,12 @@ export default function App() {
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-center">
               <p className="text-xs text-emerald-800 font-semibold">Total recaudado hasta ahora</p>
               <p className="text-2xl font-black text-emerald-700">${totalDonado.toLocaleString('es-AR')}</p>
+              <button
+                onClick={() => { setModalDonar(false); setModalTransparencia(true); }}
+                className="mt-1 text-[11px] font-bold text-emerald-800 underline"
+              >
+                Ver últimas donaciones y rendición de cuentas →
+              </button>
             </div>
 
             <div className="space-y-2">
@@ -718,12 +1269,12 @@ export default function App() {
                 value={montoDonar}
                 onChange={(e) => setMontoDonar(e.target.value)}
                 placeholder="Otro monto en $"
-                className="w-full border rounded-lg p-2.5 text-sm"
+                className="w-full border rounded-lg p-2.5 text-sm select-text"
               />
               <button
                 onClick={iniciarDonacionMP}
                 disabled={pagando}
-                className="w-full bg-sky-500 hover:bg-sky-600 text-white font-bold py-3 rounded-xl text-sm"
+                className="w-full bg-sky-500 active:bg-sky-600 text-white font-bold py-3 rounded-xl text-sm"
               >
                 {pagando ? 'Abriendo Mercado Pago...' : `Donar $${Number(montoDonar || 0).toLocaleString('es-AR')} con Mercado Pago`}
               </button>
@@ -732,7 +1283,7 @@ export default function App() {
             <div className="border-t pt-3 space-y-2">
               <p className="text-xs font-bold text-slate-700">Opción 2: Transferencia por Alias (sin comisión)</p>
               <div className="bg-slate-100 rounded-xl p-3 flex items-center justify-between gap-2">
-                <div className="text-xs">
+                <div className="text-xs select-text">
                   <p className="font-mono font-bold text-sm">{ALIAS_DONACION}</p>
                   <p className="text-slate-500">{TITULAR_DONACION}</p>
                 </div>
@@ -741,6 +1292,104 @@ export default function App() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Transparencia y Rendición de Cuentas */}
+      {modalTransparencia && (
+        <div className="fixed inset-0 bg-black/60 z-[2000] flex items-end sm:items-center justify-center p-2">
+          <div className="bg-white w-full max-w-md rounded-2xl p-4 space-y-4 max-h-[90dvh] overflow-y-auto">
+            <div className="flex justify-between items-center">
+              <h2 className="font-bold text-base">📊 Transparencia y Cuentas</h2>
+              <button onClick={() => setModalTransparencia(false)} className="text-slate-500 font-bold px-2">✕</button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2">
+                <p className="text-[10px] font-bold text-emerald-800 uppercase">Recaudado</p>
+                <p className="text-sm font-black text-emerald-700">${totalDonado.toLocaleString('es-AR')}</p>
+              </div>
+              <div className="bg-sky-50 border border-sky-200 rounded-xl p-2">
+                <p className="text-[10px] font-bold text-sky-800 uppercase">Rendido</p>
+                <p className="text-sm font-black text-sky-700">${totalRendido.toLocaleString('es-AR')}</p>
+              </div>
+              <div className="bg-slate-100 border border-slate-200 rounded-xl p-2">
+                <p className="text-[10px] font-bold text-slate-600 uppercase">Disponible</p>
+                <p className="text-sm font-black text-slate-900">
+                  ${Math.max(0, totalDonado - totalRendido).toLocaleString('es-AR')}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-800">📦 En qué se usó lo recaudado ({rendiciones.length})</p>
+              {rendiciones.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 border rounded-xl p-3">
+                  A medida que se realicen compras y entregas de insumos, se publicará acá el detalle y los comprobantes.
+                </p>
+              ) : (
+                rendiciones.map((r) => (
+                  <div key={r.id} className="border rounded-xl p-3 bg-slate-50 space-y-1">
+                    <div className="flex justify-between items-start gap-2">
+                      <p className="text-xs font-bold text-slate-900">{r.titulo}</p>
+                      {Number(r.monto) > 0 && (
+                        <span className="text-xs font-black text-sky-700 shrink-0">
+                          ${Number(r.monto).toLocaleString('es-AR')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600">{r.detalle}</p>
+                    <div className="flex justify-between items-center pt-1">
+                      <span className="text-[10px] text-slate-400">🕒 {formatearFechaHora(r.created_at)}</span>
+                      {r.comprobante_url && (
+                        <a
+                          href={r.comprobante_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] font-bold text-blue-600 underline"
+                        >
+                          Ver foto / ticket
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-800">💙 Últimos aportes recibidos ({donaciones.length})</p>
+              {donaciones.length === 0 ? (
+                <p className="text-xs text-slate-500">Todavía no se registraron aportes.</p>
+              ) : (
+                <div className="divide-y border rounded-xl overflow-hidden">
+                  {donaciones.slice(0, 20).map((d) => (
+                    <div key={d.id} className="px-3 py-2 flex justify-between items-center bg-white">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 truncate">
+                          {d.donante || 'Aporte solidario'}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {d.origen === 'mercadopago' ? 'Mercado Pago' : 'Transferencia Alias'}
+                          {d.created_at ? ` • ${formatearFechaHora(d.created_at)}` : ''}
+                        </p>
+                      </div>
+                      <span className="text-xs font-black text-emerald-700 shrink-0 ml-2">
+                        +${Number(d.monto || 0).toLocaleString('es-AR')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={() => { setModalTransparencia(false); setModalDonar(true); }}
+              className="w-full bg-sky-500 text-white font-bold py-2.5 rounded-xl text-sm"
+            >
+              💙 Hacer un aporte
+            </button>
           </div>
         </div>
       )}
@@ -799,7 +1448,7 @@ export default function App() {
                   placeholder="Ingresá tu PIN de administrador"
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
-                  className="w-full border rounded-lg p-2.5 text-sm"
+                  className="w-full border rounded-lg p-2.5 text-sm select-text"
                 />
                 <button
                   type="submit"
@@ -811,59 +1460,178 @@ export default function App() {
               </form>
             ) : (
               <div className="space-y-4">
-                <form onSubmit={registrarAlias} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2">
-                  <p className="text-xs font-bold text-emerald-900">💰 Sumar transferencia por Alias</p>
-                  <input
-                    type="number"
-                    required
-                    placeholder="Monto recibido ($)"
-                    value={aliasMonto}
-                    onChange={(e) => setAliasMonto(e.target.value)}
-                    className="w-full border rounded-lg p-2 text-sm bg-white"
-                  />
-                  <input
-                    placeholder="Nombre del donante (opcional)"
-                    value={aliasDonante}
-                    onChange={(e) => setAliasDonante(e.target.value)}
-                    className="w-full border rounded-lg p-2 text-sm bg-white"
-                  />
+                <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl">
                   <button
-                    type="submit"
-                    disabled={adminCargando}
-                    className="w-full bg-emerald-600 text-white font-bold py-2 rounded-lg text-xs"
+                    onClick={() => setAdminTab('puntos')}
+                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                      adminTab === 'puntos' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
                   >
-                    + Sumar al contador público
+                    📍 Puntos ({puntos.length})
                   </button>
-                </form>
+                  <button
+                    onClick={() => setAdminTab('donaciones')}
+                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                      adminTab === 'donaciones' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    💰 Alias
+                  </button>
+                  <button
+                    onClick={() => setAdminTab('rendiciones')}
+                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                      adminTab === 'rendiciones' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    📊 Rendir
+                  </button>
+                </div>
 
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-slate-700">
-                    📍 Puntos activos en el mapa ({puntos.length})
-                  </p>
-                  {puntos.length === 0 && (
-                    <p className="text-xs text-slate-500">No hay puntos activos todavía.</p>
-                  )}
-                  {puntos.map((p) => {
-                    const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
-                    return (
-                      <div key={p.id} className="border rounded-xl p-2.5 flex items-center justify-between gap-2">
+                {adminTab === 'puntos' && (
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center">
+                      <p className="text-xs font-bold text-slate-700">Puntos activos ({puntos.length})</p>
+                      <button onClick={cargarDatos} className="text-xs font-bold text-blue-600">🔄 Actualizar</button>
+                    </div>
+                    {puntos.length === 0 && (
+                      <p className="text-xs text-slate-500">No hay puntos activos todavía.</p>
+                    )}
+                    {puntos.map((p) => {
+                      const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
+                      return (
+                        <div key={p.id} className="border rounded-xl p-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">{cat.emoji} {p.titulo}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              🕒 {formatearFechaHora(p.created_at)} • {p.contactos || 0} contactos
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => marcarResueltoAdmin(p.id)}
+                            disabled={adminCargando}
+                            className="shrink-0 bg-slate-900 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg"
+                          >
+                            ✅ Baja
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {adminTab === 'donaciones' && (
+                  <div className="space-y-3">
+                    <form onSubmit={registrarAlias} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2">
+                      <p className="text-xs font-bold text-emerald-900">💰 Sumar transferencia por Alias</p>
+                      <input
+                        type="number"
+                        required
+                        placeholder="Monto recibido ($)"
+                        value={aliasMonto}
+                        onChange={(e) => setAliasMonto(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <input
+                        placeholder="Nombre del donante (opcional)"
+                        value={aliasDonante}
+                        onChange={(e) => setAliasDonante(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <button
+                        type="submit"
+                        disabled={adminCargando}
+                        className="w-full bg-emerald-600 text-white font-bold py-2 rounded-lg text-xs"
+                      >
+                        + Sumar al contador público
+                      </button>
+                    </form>
+
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-bold text-slate-700">Últimas donaciones (podés borrar pruebas)</p>
+                      {donaciones.slice(0, 15).map((d) => (
+                        <div key={d.id} className="border rounded-xl px-2.5 py-2 flex justify-between items-center gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">
+                              ${Number(d.monto).toLocaleString('es-AR')} • {d.donante || 'Anónimo'}
+                            </p>
+                            <p className="text-[10px] text-slate-400">
+                              {d.origen} {d.created_at ? `• ${formatearFechaHora(d.created_at)}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => eliminarDonacionAdmin(d.id)}
+                            disabled={adminCargando}
+                            className="text-red-600 text-xs font-bold px-2 py-1 rounded border border-red-200 shrink-0"
+                          >
+                            Borrar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {adminTab === 'rendiciones' && (
+                  <div className="space-y-3">
+                    <form onSubmit={registrarRendicion} className="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-2">
+                      <p className="text-xs font-bold text-sky-900">📦 Publicar compra o entrega</p>
+                      <input
+                        required
+                        placeholder="Título (ej: 50 bidones de agua y lavandina)"
+                        value={rendTitulo}
+                        onChange={(e) => setRendTitulo(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <textarea
+                        required
+                        rows={2}
+                        placeholder="Detalle (ej: Entregados en Barrio Porteño Norte)"
+                        value={rendDetalle}
+                        onChange={(e) => setRendDetalle(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <input
+                        type="number"
+                        placeholder="Monto invertido ($) (opcional)"
+                        value={rendMonto}
+                        onChange={(e) => setRendMonto(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <input
+                        type="url"
+                        placeholder="Link a foto o ticket (Google Drive / Instagram, opcional)"
+                        value={rendUrl}
+                        onChange={(e) => setRendUrl(e.target.value)}
+                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                      />
+                      <button
+                        type="submit"
+                        disabled={adminCargando}
+                        className="w-full bg-sky-600 text-white font-bold py-2 rounded-lg text-xs"
+                      >
+                        + Publicar en Transparencia
+                      </button>
+                    </form>
+
+                    {rendiciones.map((r) => (
+                      <div key={r.id} className="border rounded-xl px-2.5 py-2 flex justify-between items-center gap-2">
                         <div className="min-w-0">
-                          <p className="text-xs font-bold truncate">{cat.emoji} {p.titulo}</p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            🕒 {formatearFechaHora(p.created_at)} • {p.contactos || 0} contactos
+                          <p className="text-xs font-bold truncate">{r.titulo}</p>
+                          <p className="text-[10px] text-slate-500 truncate">
+                            ${Number(r.monto || 0).toLocaleString('es-AR')} • {r.detalle}
                           </p>
                         </div>
                         <button
-                          onClick={() => marcarResueltoAdmin(p.id)}
+                          onClick={() => eliminarRendicionAdmin(r.id)}
                           disabled={adminCargando}
-                          className="shrink-0 bg-slate-900 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg"
+                          className="text-red-600 text-xs font-bold px-2 py-1 rounded border border-red-200 shrink-0"
                         >
-                          ✅ Resuelto
+                          Borrar
                         </button>
                       </div>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

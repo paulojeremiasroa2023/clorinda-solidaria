@@ -8,7 +8,19 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Falta configurar ADMIN_PIN en Vercel' });
   }
 
-  const { pin, action, monto, donante, puntoId } = req.body || {};
+  const {
+    pin,
+    action,
+    monto,
+    donante,
+    puntoId,
+    donacionId,
+    rendicionId,
+    titulo,
+    detalle,
+    comprobante_url,
+  } = req.body || {};
+
   if (String(pin || '') !== String(expectedPin)) {
     return res.status(401).json({ error: 'PIN incorrecto' });
   }
@@ -31,6 +43,35 @@ export default async function handler(req, res) {
         origen: 'alias',
         donante: (donante || 'Transferencia Alias').trim(),
       });
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'eliminar_donacion') {
+      if (!donacionId) return res.status(400).json({ error: 'Falta donacionId' });
+      const { error } = await supabase.from('donaciones').delete().eq('id', donacionId);
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'agregar_rendicion') {
+      const num = Number(monto) || 0;
+      if (!titulo || !detalle) {
+        return res.status(400).json({ error: 'Completá título y detalle de la rendición' });
+      }
+      const { error } = await supabase.from('rendiciones').insert({
+        titulo: String(titulo).trim(),
+        detalle: String(detalle).trim(),
+        monto: num,
+        comprobante_url: comprobante_url ? String(comprobante_url).trim() : null,
+      });
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'eliminar_rendicion') {
+      if (!rendicionId) return res.status(400).json({ error: 'Falta rendicionId' });
+      const { error } = await supabase.from('rendiciones').delete().eq('id', rendicionId);
       if (error) throw error;
       return res.status(200).json({ ok: true });
     }
