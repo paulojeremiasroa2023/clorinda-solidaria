@@ -30,6 +30,24 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, contactos: nuevo });
     }
 
+    if (action === 'reportar') {
+      const { data: row, error: errGet } = await supabase
+        .from('puntos_ayuda')
+        .select('reportes')
+        .eq('id', puntoId)
+        .single();
+      if (errGet || !row) return res.status(404).json({ error: 'Punto no encontrado' });
+
+      const nuevo = (Number(row.reportes) || 0) + 1;
+      const { error: errUpd } = await supabase
+        .from('puntos_ayuda')
+        .update({ reportes: nuevo })
+        .eq('id', puntoId);
+      if (errUpd) throw errUpd;
+
+      return res.status(200).json({ ok: true, reportes: nuevo });
+    }
+
     if (action === 'resolver') {
       const digitos = String(ultimos4 || '').replace(/\D/g, '');
       if (digitos.length !== 4) {

@@ -19,6 +19,7 @@ export default async function handler(req, res) {
     titulo,
     detalle,
     comprobante_url,
+    valor,
   } = req.body || {};
 
   if (String(pin || '') !== String(expectedPin)) {
@@ -32,6 +33,16 @@ export default async function handler(req, res) {
 
   try {
     if (action === 'verificar') {
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'guardar_aviso') {
+      const texto = String(valor || '').trim();
+      const { error } = await supabase.from('configuracion').upsert(
+        { clave: 'aviso_urgente', valor: texto, updated_at: new Date().toISOString() },
+        { onConflict: 'clave' }
+      );
+      if (error) throw error;
       return res.status(200).json({ ok: true });
     }
 

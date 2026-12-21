@@ -1,10 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
+import L from './leaflet-setup';
+import 'leaflet.markercluster';
+import 'leaflet.markercluster/dist/MarkerCluster.css';
+import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import { createClient } from '@supabase/supabase-js';
 
 const ALIAS_DONACION = 'closolidaria';
 const TITULAR_DONACION = 'CVU: 0000003100086507225942';
 const CLORINDA = [-25.2914, -57.7186];
+
+const ZONAS = [
+  { nombre: 'Toda Clorinda', coords: [-25.2914, -57.7186], zoom: 13 },
+  { nombre: 'Centro', coords: [-25.2914, -57.7186], zoom: 15 },
+  { nombre: 'Zona Norte', coords: [-25.2740, -57.7200], zoom: 14 },
+  { nombre: 'Zona Sur', coords: [-25.3080, -57.7180], zoom: 14 },
+  { nombre: 'Zona Este', coords: [-25.2910, -57.6980], zoom: 14 },
+  { nombre: 'Zona Oeste / RN11', coords: [-25.2960, -57.7420], zoom: 14 },
+];
 
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -85,6 +97,28 @@ const formatearDistancia = (km) => {
   return km < 1 ? `A ${Math.round(km * 1000)} m` : `A ${km.toFixed(1)} km`;
 };
 
+const comprimirImagen = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la foto'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Imagen no válida'));
+      img.onload = () => {
+        const maxW = 960;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
 export default function App() {
   const mapDivRef = useRef(null);
   const mapRef = useRef(null);
@@ -96,6 +130,7 @@ export default function App() {
   const [puntos, setPuntos] = useState([]);
   const [donaciones, setDonaciones] = useState([]);
   const [rendiciones, setRendiciones] = useState([]);
+  const [avisoUrgente, setAvisoUrgente] = useState('');
   const [cargandoDatos, setCargandoDatos] = useState(true);
 
   // Navegación y filtros
@@ -103,19 +138,21 @@ export default function App() {
   const [filtro, setFiltro] = useState('todos');
   const [soloSinAtender, setSoloSinAtender] = useState(false);
   const [busqueda, setBusqueda] = useState('');
-  const [ordenLista, setOrdenLista] = useState('recientes'); // 'recientes' | 'cercanos'
+  const [ordenLista, setOrdenLista] = useState('recientes');
   const [miUbicacion, setMiUbicacion] = useState(null);
   const [buscandoMiUbic, setBuscandoMiUbic] = useState(false);
 
-  // Banner y PWA install prompt
+  // Banner post-donación, PWA y bienvenida 1ra vez
   const [avisoDonacion, setAvisoDonacion] = useState('');
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [modalBienvenida, setModalBienvenida] = useState(false);
 
   // Tarjeta del punto seleccionado
   const [puntoActivo, setPuntoActivo] = useState(null);
   const [mostrandoCierre, setMostrandoCierre] = useState(false);
   const [ultimos4, setUltimos4] = useState('');
   const [cerrandoPunto, setCerrandoPunto] = useState(false);
+  const [reportando, setReportando] = useState(false);
 
   // Modales
   const [modalForm, setModalForm] = useState(false);
@@ -128,6 +165,8 @@ export default function App() {
   // Form publicar y donar
   const [guardando, setGuardando] = useState(false);
   const [cargandoGps, setCargandoGps] = useState(false);
+  const [fotoFile, setFotoFile] = useState(null);
+  const [fotoPreview, setFotoPreview] = useState('');
   const [montoDonar, setMontoDonar] = useState('5000');
   const [pagando, setPagando] = useState(false);
   const [copiado, setCopiado] = useState(false);
@@ -135,14 +174,17 @@ export default function App() {
   // Panel Admin
   const [pinInput, setPinInput] = useState('');
   const [adminOk, setAdminOk] = useState(false);
-  const [adminTab, setAdminTab] = useState('puntos'); // 'puntos' | 'donaciones' | 'rendiciones'
+  const [adminTab, setAdminTab] = useState('puntos'); // 'puntos' | 'aviso' | 'donaciones' | 'rendiciones'
   const [adminCargando, setAdminCargando] = useState(false);
+  const [avisoInput, setAvisoInput] = useState('');
+  const [parteCopiado, setParteCopiado] = useState(false);
   const [aliasMonto, setAliasMonto] = useState('');
   const [aliasDonante, setAliasDonante] = useState('');
   const [rendTitulo, setRendTitulo] = useState('');
   const [rendDetalle, setRendDetalle] = useState('');
   const [rendMonto, setRendMonto] = useState('');
   const [rendUrl, setRendUrl] = useState('');
+  const [rendFotoFile, setRendFotoFile] = useState(null);
 
   const [form, setForm] = useState({
     categoria: 'ayuda',
@@ -163,9 +205,15 @@ export default function App() {
     [rendiciones]
   );
 
+  const puntosOrdenadosAdmin = useMemo(() => {
+    return [...puntos].sort(
+      (a, b) => (Number(b.reportes) || 0) - (Number(a.reportes) || 0)
+    );
+  }, [puntos]);
+
   const cargarDatos = async () => {
     try {
-      const [{ data: pts }, { data: dons }, { data: rends }] = await Promise.all([
+      const [{ data: pts }, { data: dons }, { data: rends }, { data: cfg }] = await Promise.all([
         supabase
           .from('puntos_ayuda')
           .select('*')
@@ -179,13 +227,17 @@ export default function App() {
           .from('rendiciones')
           .select('*')
           .order('created_at', { ascending: false }),
+        supabase
+          .from('configuracion')
+          .select('valor')
+          .eq('clave', 'aviso_urgente')
+          .maybeSingle(),
       ]);
 
       if (pts) {
         const vigentes = pts.filter(estaVigente);
         setPuntos(vigentes);
 
-        // Deep link ?punto=<id>
         if (pendingPuntoIdRef.current) {
           const match = vigentes.find((p) => String(p.id) === String(pendingPuntoIdRef.current));
           pendingPuntoIdRef.current = null;
@@ -193,13 +245,17 @@ export default function App() {
             setVista('mapa');
             setPuntoActivo(match);
             setTimeout(() => {
-              mapRef.current?.setView([match.lat, match.lng], 16);
+              mapRef.current?.setView([match.lat, match.lng], 17);
             }, 250);
           }
         }
       }
       if (dons) setDonaciones(dons);
       if (rends) setRendiciones(rends);
+      if (cfg && typeof cfg.valor === 'string') {
+        setAvisoUrgente(cfg.valor.trim());
+        setAvisoInput((prev) => (prev === '' ? cfg.valor.trim() : prev));
+      }
     } finally {
       setCargandoDatos(false);
     }
@@ -212,6 +268,8 @@ export default function App() {
 
     if (puntoParam) {
       pendingPuntoIdRef.current = puntoParam;
+    } else if (!localStorage.getItem('clo_bienvenida_v1')) {
+      setModalBienvenida(true);
     }
 
     if (est === 'ok') {
@@ -236,13 +294,14 @@ export default function App() {
     };
   }, []);
 
-  // Botón Atrás de Android: cierra modales/tarjetas antes de salir de la web
+  // Botón Atrás de Android
   const hayOverlayAbierto =
     modalForm ||
     modalDonar ||
     modalEmerg ||
     modalTransparencia ||
     modalAdmin ||
+    modalBienvenida ||
     eligiendoMapa ||
     Boolean(puntoActivo);
 
@@ -265,6 +324,7 @@ export default function App() {
       setModalEmerg(false);
       setModalTransparencia(false);
       setModalAdmin(false);
+      setModalBienvenida(false);
       setPuntoActivo(null);
       setMostrandoCierre(false);
     };
@@ -272,7 +332,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Inicializar mapa Leaflet
+  // Inicializar mapa Leaflet con clustering
   useEffect(() => {
     if (!mapDivRef.current || mapRef.current) return;
     const map = L.map(mapDivRef.current, { zoomControl: false }).setView(CLORINDA, 13);
@@ -281,7 +341,23 @@ export default function App() {
       maxZoom: 19,
     }).addTo(map);
 
-    markersRef.current = L.layerGroup().addTo(map);
+    const clusterLayer =
+      typeof L.markerClusterGroup === 'function'
+        ? L.markerClusterGroup({
+            maxClusterRadius: 45,
+            spiderfyOnMaxZoom: true,
+            showCoverageOnHover: false,
+            zoomToBoundsOnClick: true,
+            iconCreateFunction: (cluster) =>
+              L.divIcon({
+                html: `<div style="background:#0f172a;color:#fff;width:38px;height:38px;border-radius:50%;border:3px solid #38bdf8;box-shadow:0 2px 8px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;">${cluster.getChildCount()}</div>`,
+                className: '',
+                iconSize: [38, 38],
+              }),
+          })
+        : L.layerGroup();
+
+    markersRef.current = clusterLayer.addTo(map);
     mapRef.current = map;
 
     map.on('click', (e) => {
@@ -298,14 +374,12 @@ export default function App() {
     };
   }, []);
 
-  // Recalcular tamaño al volver a la vista Mapa
   useEffect(() => {
     if (vista === 'mapa') {
       setTimeout(() => mapRef.current?.invalidateSize(), 100);
     }
   }, [vista]);
 
-  // Lista filtrada
   const puntosFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     let res = puntos.filter((p) => {
@@ -335,7 +409,8 @@ export default function App() {
 
     puntosFiltrados.forEach((p) => {
       const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
-      const yaContactado = (Number(p.contactos) || 0) > 0;
+      const contactos = Number(p.contactos) || 0;
+      const yaContactado = contactos > 0;
       const borde = p.categoria === 'ayuda' && yaContactado ? '#facc15' : '#ffffff';
 
       const icon = L.divIcon({
@@ -343,7 +418,7 @@ export default function App() {
         html: `<div style="position:relative;background:${cat.color};width:36px;height:36px;border-radius:50%;border:3px solid ${borde};box-shadow:0 2px 6px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;font-size:17px;">${cat.emoji}${
           yaContactado
             ? '<span style="position:absolute;top:-5px;right:-5px;background:#facc15;color:#0f172a;font-size:10px;font-weight:800;min-width:16px;height:16px;border-radius:999px;display:flex;align-items:center;justify-content:center;padding:0 3px;border:1px solid #fff;">' +
-              p.contactos +
+              contactos +
               '</span>'
             : ''
         }</div>`,
@@ -358,16 +433,14 @@ export default function App() {
         setUltimos4('');
         setPuntoActivo(p);
       });
-      marker.addTo(markersRef.current);
+      markersRef.current.addLayer(marker);
     });
   }, [puntosFiltrados]);
 
-  // Dibujar punto azul de mi ubicación
   useEffect(() => {
     if (!mapRef.current || !miUbicacion) return;
-    if (userMarkerRef.current) {
-      userMarkerRef.current.remove();
-    }
+    if (userMarkerRef.current) userMarkerRef.current.remove();
+
     const dot = L.divIcon({
       className: '',
       html: '<div style="width:16px;height:16px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,0.28);"></div>',
@@ -379,6 +452,11 @@ export default function App() {
       interactive: false,
     }).addTo(mapRef.current);
   }, [miUbicacion]);
+
+  const cerrarBienvenida = () => {
+    localStorage.setItem('clo_bienvenida_v1', '1');
+    setModalBienvenida(false);
+  };
 
   const irAMiUbicacion = (ordenarPorCercania = false) => {
     if (!navigator.geolocation) {
@@ -451,6 +529,31 @@ export default function App() {
     setModalForm(true);
   };
 
+  const seleccionarFotoForm = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setFotoFile(null);
+      setFotoPreview('');
+      return;
+    }
+    setFotoFile(file);
+    setFotoPreview(URL.createObjectURL(file));
+  };
+
+  const subirFotoServidor = async (file, folder, pin = '') => {
+    const imageBase64 = await comprimirImagen(file);
+    const res = await fetch('/api/subir-foto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, folder, pin }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.url) {
+      throw new Error(data.error || 'No se pudo subir la foto');
+    }
+    return data.url;
+  };
+
   const guardarPunto = async (e) => {
     e.preventDefault();
     if (guardando) return;
@@ -475,12 +578,24 @@ export default function App() {
     }
 
     setGuardando(true);
+    let foto_url = null;
+    try {
+      if (fotoFile) {
+        foto_url = await subirFotoServidor(fotoFile, 'puntos');
+      }
+    } catch (err) {
+      setGuardando(false);
+      alert(err.message || 'Error al subir la foto. Podés reintentar o publicar sin foto.');
+      return;
+    }
+
     const { error } = await supabase.from('puntos_ayuda').insert([
       {
         ...form,
         titulo: form.titulo.trim(),
         descripcion: form.descripcion.trim(),
         telefono: form.telefono.trim(),
+        foto_url,
       },
     ]);
     setGuardando(false);
@@ -493,10 +608,12 @@ export default function App() {
     localStorage.setItem('clo_last_pub', String(Date.now()));
     const { lat, lng } = form;
     setForm({ categoria: 'ayuda', titulo: '', descripcion: '', telefono: '', lat: null, lng: null });
+    setFotoFile(null);
+    setFotoPreview('');
     setModalForm(false);
     setVista('mapa');
     await cargarDatos();
-    setTimeout(() => mapRef.current?.setView([lat, lng], 15), 150);
+    setTimeout(() => mapRef.current?.setView([lat, lng], 16), 150);
   };
 
   const registrarContacto = (p) => {
@@ -510,6 +627,35 @@ export default function App() {
       keepalive: true,
       body: JSON.stringify({ action: 'contactar', puntoId: p.id }),
     }).catch(() => {});
+  };
+
+  const reportarPunto = async (p) => {
+    const key = 'clo_reportados';
+    const prevList = JSON.parse(localStorage.getItem(key) || '[]');
+    if (prevList.includes(p.id)) {
+      alert('Ya enviaste un aviso sobre esta publicación.');
+      return;
+    }
+    if (!confirm('¿Avisar al administrador que este pedido ya se solucionó o es incorrecto?')) {
+      return;
+    }
+    setReportando(true);
+    try {
+      const res = await fetch('/api/punto-accion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reportar', puntoId: p.id }),
+      });
+      if (res.ok) {
+        localStorage.setItem(key, JSON.stringify([...prevList, p.id]));
+        const nuevo = (Number(p.reportes) || 0) + 1;
+        setPuntoActivo((prev) => (prev && prev.id === p.id ? { ...prev, reportes: nuevo } : prev));
+        setPuntos((prev) => prev.map((x) => (x.id === p.id ? { ...x, reportes: nuevo } : x)));
+        alert('¡Gracias! Quedó marcado para revisión del administrador.');
+      }
+    } finally {
+      setReportando(false);
+    }
   };
 
   const cerrarMiPunto = async (e) => {
@@ -634,7 +780,41 @@ export default function App() {
   const ingresarAdmin = async (e) => {
     e.preventDefault();
     const ok = await llamarAdmin({ action: 'verificar' });
-    if (ok) setAdminOk(true);
+    if (ok) {
+      setAdminOk(true);
+      setAvisoInput(avisoUrgente);
+    }
+  };
+
+  const guardarAvisoAdmin = async (textoNuevo) => {
+    const ok = await llamarAdmin({ action: 'guardar_aviso', valor: textoNuevo });
+    if (ok) {
+      setAvisoUrgente(textoNuevo.trim());
+      setAvisoInput(textoNuevo.trim());
+      alert(textoNuevo.trim() ? '¡Aviso urgente publicado arriba del mapa!' : 'Aviso desactivado.');
+    }
+  };
+
+  const copiarParteDelDia = () => {
+    const ahora = formatearFechaHora(new Date().toISOString());
+    const contar = (cat) => puntos.filter((p) => p.categoria === cat).length;
+    const sinAtender = puntos.filter((p) => p.categoria === 'ayuda' && (Number(p.contactos) || 0) === 0).length;
+    const texto =
+      `🌊 *PARTE SOLIDARIO CLORINDA* (${ahora})\n\n` +
+      `📍 *En el mapa en vivo ahora:*\n` +
+      `🆘 Pedidos de ayuda: ${contar('ayuda')}${sinAtender > 0 ? ` (${sinAtender} sin atender todavía)` : ''}\n` +
+      `🚚 Fletes solidarios: ${contar('flete')}\n` +
+      `🏠 Alquileres / techo: ${contar('alquiler')}\n` +
+      `🐾 Mascotas / tránsito: ${contar('mascotas')}\n` +
+      `🏥 Salud y acopios: ${contar('salud')}\n\n` +
+      `💙 *Recaudado transparente:* $${totalDonado.toLocaleString('es-AR')}\n` +
+      (totalRendido > 0 ? `📦 *Rendido en insumos:* $${totalRendido.toLocaleString('es-AR')}\n` : '') +
+      `💳 Alias para donar: *${ALIAS_DONACION}*\n\n` +
+      `👉 Entrá al mapa y compartí: https://clorindasolidaria.com.ar`;
+
+    navigator.clipboard.writeText(texto);
+    setParteCopiado(true);
+    setTimeout(() => setParteCopiado(false), 3000);
   };
 
   const registrarAlias = async (e) => {
@@ -660,18 +840,31 @@ export default function App() {
 
   const registrarRendicion = async (e) => {
     e.preventDefault();
+    setAdminCargando(true);
+    let urlFinal = rendUrl.trim();
+    try {
+      if (rendFotoFile) {
+        urlFinal = await subirFotoServidor(rendFotoFile, 'rendiciones', pinInput);
+      }
+    } catch (err) {
+      setAdminCargando(false);
+      alert(err.message || 'No se pudo subir la foto del comprobante.');
+      return;
+    }
+
     const ok = await llamarAdmin({
       action: 'agregar_rendicion',
       titulo: rendTitulo,
       detalle: rendDetalle,
       monto: Number(rendMonto) || 0,
-      comprobante_url: rendUrl,
+      comprobante_url: urlFinal,
     });
     if (ok) {
       setRendTitulo('');
       setRendDetalle('');
       setRendMonto('');
       setRendUrl('');
+      setRendFotoFile(null);
       await cargarDatos();
       alert('¡Rendición publicada en Transparencia!');
     }
@@ -698,7 +891,7 @@ export default function App() {
     setPuntoActivo(p);
     setTimeout(() => {
       mapRef.current?.invalidateSize();
-      mapRef.current?.setView([p.lat, p.lng], 16);
+      mapRef.current?.setView([p.lat, p.lng], 17);
     }, 120);
   };
 
@@ -751,6 +944,14 @@ export default function App() {
         </div>
       </header>
 
+      {/* Banner de aviso urgente editable desde Admin */}
+      {avisoUrgente && (
+        <div className="bg-amber-400 text-slate-950 text-xs font-bold px-3 py-1.5 flex items-center gap-2 z-[1500] shrink-0 border-b border-amber-500">
+          <span>📢</span>
+          <span className="leading-snug">{avisoUrgente}</span>
+        </div>
+      )}
+
       {/* Banner instalar PWA en Android Chrome */}
       {installPrompt && (
         <div className="bg-sky-950 text-sky-100 text-xs px-3 py-1.5 flex items-center justify-between gap-2 z-[1500] shrink-0">
@@ -802,7 +1003,7 @@ export default function App() {
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
             placeholder="Buscar barrio, flete, remedio..."
-            className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white focus:border-slate-400"
+            className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white focus:border-slate-400 select-text"
           />
 
           <button
@@ -850,9 +1051,24 @@ export default function App() {
 
       {/* Área principal */}
       <div className="relative flex-1 overflow-hidden">
-        {/* Vista Mapa (siempre montada para no perder zoom ni pines) */}
+        {/* Vista Mapa */}
         <div className={`w-full h-full relative ${vista === 'mapa' ? 'block' : 'hidden'}`}>
           <div ref={mapDivRef} className="w-full h-full" />
+
+          {/* Salto rápido por zonas de Clorinda */}
+          {!eligiendoMapa && !puntoActivo && (
+            <div className="absolute top-2.5 left-2 right-14 flex gap-1 overflow-x-auto no-scrollbar z-[1000]">
+              {ZONAS.map((z) => (
+                <button
+                  key={z.nombre}
+                  onClick={() => mapRef.current?.setView(z.coords, z.zoom)}
+                  className="shrink-0 bg-white/95 text-slate-800 border border-slate-300 text-[11px] font-bold px-2.5 py-1 rounded-full shadow-sm active:bg-slate-900 active:text-white"
+                >
+                  {z.nombre}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Mira fija al centro cuando se elige ubicación */}
           {eligiendoMapa && (
@@ -890,20 +1106,13 @@ export default function App() {
           {/* Controles flotantes del mapa */}
           {!eligiendoMapa && !puntoActivo && (
             <>
-              <div className="absolute top-3 right-3 flex flex-col gap-2 z-[1000]">
+              <div className="absolute top-2.5 right-2.5 flex flex-col gap-2 z-[1000]">
                 <button
                   onClick={() => irAMiUbicacion(false)}
                   title="Centrar en mi ubicación"
                   className="bg-white text-slate-800 border border-slate-300 w-10 h-10 rounded-full shadow-md flex items-center justify-center text-base font-bold active:scale-95"
                 >
                   {buscandoMiUbic ? '⏳' : '🎯'}
-                </button>
-                <button
-                  onClick={() => mapRef.current?.setView(CLORINDA, 13)}
-                  title="Centrar en Clorinda"
-                  className="bg-white text-slate-800 border border-slate-300 w-10 h-10 rounded-full shadow-md flex items-center justify-center text-sm font-bold active:scale-95"
-                >
-                  🗺️
                 </button>
               </div>
 
@@ -934,7 +1143,7 @@ export default function App() {
 
           {/* Tarjeta inferior al tocar un pin */}
           {puntoActivo && catActiva && !eligiendoMapa && (
-            <div className="absolute bottom-3 left-2 right-2 sm:left-auto sm:right-3 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 z-[1400] space-y-3">
+            <div className="absolute bottom-3 left-2 right-2 sm:left-auto sm:right-3 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 z-[1400] space-y-2.5 max-h-[75dvh] overflow-y-auto">
               <div className="flex justify-between items-start gap-2">
                 <div>
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -962,6 +1171,16 @@ export default function App() {
                   ✕
                 </button>
               </div>
+
+              {puntoActivo.foto_url && (
+                <a href={puntoActivo.foto_url} target="_blank" rel="noreferrer" className="block">
+                  <img
+                    src={puntoActivo.foto_url}
+                    alt={puntoActivo.titulo}
+                    className="w-full h-36 object-cover rounded-xl border"
+                  />
+                </a>
+              )}
 
               <p className="text-sm text-slate-700 leading-snug select-text">{puntoActivo.descripcion}</p>
 
@@ -1000,14 +1219,23 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="border-t pt-2">
+              <div className="border-t pt-2 space-y-1.5">
                 {!mostrandoCierre ? (
-                  <button
-                    onClick={() => setMostrandoCierre(true)}
-                    className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800 py-1"
-                  >
-                    ✅ ¿Ya se solucionó? Sacar del mapa
-                  </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => setMostrandoCierre(true)}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 py-1"
+                    >
+                      ✅ Ya se solucionó (Baja)
+                    </button>
+                    <button
+                      onClick={() => reportarPunto(puntoActivo)}
+                      disabled={reportando}
+                      className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 py-1"
+                    >
+                      ⚠️ Reportar
+                    </button>
+                  </div>
                 ) : (
                   <form onSubmit={cerrarMiPunto} className="space-y-2">
                     <p className="text-[11px] text-slate-600 font-medium">
@@ -1021,7 +1249,7 @@ export default function App() {
                         placeholder="Ej: 4433"
                         value={ultimos4}
                         onChange={(e) => setUltimos4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        className="flex-1 border rounded-lg px-3 py-1.5 text-sm font-mono tracking-widest"
+                        className="flex-1 border rounded-lg px-3 py-1.5 text-sm font-mono tracking-widest select-text"
                       />
                       <button
                         type="submit"
@@ -1038,7 +1266,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Vista Lista (ideal cuando hay muchos pedidos en el mismo barrio) */}
+        {/* Vista Lista */}
         {vista === 'lista' && (
           <div className="w-full h-full overflow-y-auto p-3 pb-20 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1107,6 +1335,16 @@ export default function App() {
                     </div>
                   </div>
 
+                  {p.foto_url && (
+                    <a href={p.foto_url} target="_blank" rel="noreferrer" className="block">
+                      <img
+                        src={p.foto_url}
+                        alt={p.titulo}
+                        className="w-full h-36 object-cover rounded-xl border"
+                      />
+                    </a>
+                  )}
+
                   <div>
                     <h3 className="font-bold text-sm text-slate-900">{p.titulo}</h3>
                     <p className="text-xs text-slate-600 mt-0.5 select-text">{p.descripcion}</p>
@@ -1149,6 +1387,41 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Modal: Bienvenida 1ra vez */}
+      {modalBienvenida && (
+        <div className="fixed inset-0 bg-black/70 z-[2500] flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="text-center space-y-1">
+              <p className="text-2xl">🌊</p>
+              <h2 className="font-black text-lg text-slate-900">Clorinda Solidaria</h2>
+              <p className="text-xs text-slate-600">
+                Mapa gratuito entre vecinos para coordinar ayuda en tiempo real:
+              </p>
+            </div>
+            <div className="space-y-2.5 text-xs text-slate-700">
+              <div className="flex items-start gap-2.5 bg-slate-50 p-2.5 rounded-xl border">
+                <span className="text-base">📍</span>
+                <p><strong>Tocá un ícono</strong> (o pasá a <strong>📋 Lista</strong>) para abrir Google Maps y escribir directo por WhatsApp.</p>
+              </div>
+              <div className="flex items-start gap-2.5 bg-slate-50 p-2.5 rounded-xl border">
+                <span className="text-base">🆘</span>
+                <p><strong>Tocá + Publicar</strong> para pedir ayuda, ofrecer fletes, techo, tránsito para mascotas o cargar un punto de acopio.</p>
+              </div>
+              <div className="flex items-start gap-2.5 bg-slate-50 p-2.5 rounded-xl border">
+                <span className="text-base">💙</span>
+                <p><strong>Tocá Donar</strong> para aportar por Mercado Pago o Alias (<strong>closolidaria</strong>) con cuentas transparentes.</p>
+              </div>
+            </div>
+            <button
+              onClick={cerrarBienvenida}
+              className="w-full bg-slate-900 text-white font-bold py-3 rounded-xl text-sm"
+            >
+              Entendido, entrar al mapa
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Cargar punto */}
       {modalForm && (
@@ -1194,7 +1467,7 @@ export default function App() {
 
             <input
               required
-              placeholder="Título corto (ej: Flete gratis / Familia necesita evacuar)"
+              placeholder="Título corto (ej: Flete gratis / Perrito encontrado / Familia necesita evacuar)"
               value={form.titulo}
               onChange={(e) => setForm({ ...form, titulo: e.target.value })}
               className="w-full border rounded-lg p-2.5 text-sm select-text"
@@ -1218,12 +1491,37 @@ export default function App() {
               className="w-full border rounded-lg p-2.5 text-sm select-text"
             />
 
+            {/* Foto opcional (destacada para mascotas) */}
+            <div className="bg-slate-50 border rounded-xl p-2.5 space-y-2">
+              <label className="text-xs font-semibold text-slate-700 block">
+                📷 {form.categoria === 'mascotas' ? 'Foto de la mascota (recomendado)' : 'Foto (opcional)'}
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={seleccionarFotoForm}
+                className="w-full text-xs text-slate-600"
+              />
+              {fotoPreview && (
+                <div className="relative">
+                  <img src={fotoPreview} alt="Vista previa" className="w-full h-32 object-cover rounded-lg border" />
+                  <button
+                    type="button"
+                    onClick={() => { setFotoFile(null); setFotoPreview(''); }}
+                    className="absolute top-1.5 right-1.5 bg-slate-900/80 text-white text-[11px] font-bold px-2 py-0.5 rounded-md"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              )}
+            </div>
+
             <p className="text-[11px] text-slate-500">
               Cuando se solucione, podrás sacar tu punto del mapa usando los últimos 4 números de este WhatsApp.
             </p>
 
             <button type="submit" disabled={guardando} className="w-full bg-red-600 text-white font-bold py-3 rounded-xl text-sm">
-              {guardando ? 'Publicando...' : 'Publicar en el mapa'}
+              {guardando ? 'Subiendo y publicando...' : 'Publicar en el mapa'}
             </button>
           </form>
         </div>
@@ -1330,7 +1628,7 @@ export default function App() {
                 </p>
               ) : (
                 rendiciones.map((r) => (
-                  <div key={r.id} className="border rounded-xl p-3 bg-slate-50 space-y-1">
+                  <div key={r.id} className="border rounded-xl p-3 bg-slate-50 space-y-1.5">
                     <div className="flex justify-between items-start gap-2">
                       <p className="text-xs font-bold text-slate-900">{r.titulo}</p>
                       {Number(r.monto) > 0 && (
@@ -1340,7 +1638,16 @@ export default function App() {
                       )}
                     </div>
                     <p className="text-xs text-slate-600">{r.detalle}</p>
-                    <div className="flex justify-between items-center pt-1">
+                    {r.comprobante_url && /\.(jpg|jpeg|png|webp)(\?|$)/i.test(r.comprobante_url) && (
+                      <a href={r.comprobante_url} target="_blank" rel="noreferrer" className="block">
+                        <img
+                          src={r.comprobante_url}
+                          alt={r.titulo}
+                          className="w-full h-36 object-cover rounded-lg border"
+                        />
+                      </a>
+                    )}
+                    <div className="flex justify-between items-center pt-0.5">
                       <span className="text-[10px] text-slate-400">🕒 {formatearFechaHora(r.created_at)}</span>
                       {r.comprobante_url && (
                         <a
@@ -1349,7 +1656,7 @@ export default function App() {
                           rel="noreferrer"
                           className="text-[11px] font-bold text-blue-600 underline"
                         >
-                          Ver foto / ticket
+                          Abrir comprobante
                         </a>
                       )}
                     </div>
@@ -1460,18 +1767,34 @@ export default function App() {
               </form>
             ) : (
               <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl">
+                {/* Botón Copiar Parte del Día */}
+                <button
+                  onClick={copiarParteDelDia}
+                  className="w-full bg-emerald-600 text-white font-bold py-2.5 rounded-xl text-xs"
+                >
+                  {parteCopiado ? '✅ ¡Parte del día copiado! Pegalo en WhatsApp' : '📋 Copiar parte del día para WhatsApp / Facebook'}
+                </button>
+
+                <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-xl">
                   <button
                     onClick={() => setAdminTab('puntos')}
-                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                    className={`py-1.5 rounded-lg text-[11px] font-bold ${
                       adminTab === 'puntos' ? 'bg-slate-900 text-white' : 'text-slate-600'
                     }`}
                   >
-                    📍 Puntos ({puntos.length})
+                    📍 Puntos
+                  </button>
+                  <button
+                    onClick={() => setAdminTab('aviso')}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold ${
+                      adminTab === 'aviso' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    📢 Aviso
                   </button>
                   <button
                     onClick={() => setAdminTab('donaciones')}
-                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                    className={`py-1.5 rounded-lg text-[11px] font-bold ${
                       adminTab === 'donaciones' ? 'bg-slate-900 text-white' : 'text-slate-600'
                     }`}
                   >
@@ -1479,7 +1802,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => setAdminTab('rendiciones')}
-                    className={`py-1.5 rounded-lg text-xs font-bold ${
+                    className={`py-1.5 rounded-lg text-[11px] font-bold ${
                       adminTab === 'rendiciones' ? 'bg-slate-900 text-white' : 'text-slate-600'
                     }`}
                   >
@@ -1493,17 +1816,26 @@ export default function App() {
                       <p className="text-xs font-bold text-slate-700">Puntos activos ({puntos.length})</p>
                       <button onClick={cargarDatos} className="text-xs font-bold text-blue-600">🔄 Actualizar</button>
                     </div>
-                    {puntos.length === 0 && (
+                    {puntosOrdenadosAdmin.length === 0 && (
                       <p className="text-xs text-slate-500">No hay puntos activos todavía.</p>
                     )}
-                    {puntos.map((p) => {
+                    {puntosOrdenadosAdmin.map((p) => {
                       const cat = CATEGORIAS[p.categoria] || CATEGORIAS.ayuda;
+                      const reps = Number(p.reportes) || 0;
                       return (
-                        <div key={p.id} className="border rounded-xl p-2.5 flex items-center justify-between gap-2">
+                        <div
+                          key={p.id}
+                          className={`border rounded-xl p-2.5 flex items-center justify-between gap-2 ${
+                            reps > 0 ? 'bg-amber-50 border-amber-300' : ''
+                          }`}
+                        >
                           <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">{cat.emoji} {p.titulo}</p>
+                            <p className="text-xs font-bold truncate">
+                              {cat.emoji} {p.titulo}
+                            </p>
                             <p className="text-[11px] text-slate-500 truncate">
                               🕒 {formatearFechaHora(p.created_at)} • {p.contactos || 0} contactos
+                              {reps > 0 ? ` • ⚠️ ${reps} rep.` : ''}
                             </p>
                           </div>
                           <button
@@ -1516,6 +1848,37 @@ export default function App() {
                         </div>
                       );
                     })}
+                  </div>
+                )}
+
+                {adminTab === 'aviso' && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2.5">
+                    <p className="text-xs font-bold text-amber-950">📢 Banner de aviso urgente (arriba del mapa)</p>
+                    <textarea
+                      rows={3}
+                      placeholder="Ej: Acopio abierto hasta las 20 hs en Av. San Martín 1255. Se necesita agua potable y lavandina."
+                      value={avisoInput}
+                      onChange={(e) => setAvisoInput(e.target.value)}
+                      className="w-full border rounded-lg p-2 text-sm bg-white select-text"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={adminCargando}
+                        onClick={() => guardarAvisoAdmin(avisoInput)}
+                        className="bg-slate-900 text-white font-bold py-2 rounded-lg text-xs"
+                      >
+                        Guardar aviso
+                      </button>
+                      <button
+                        type="button"
+                        disabled={adminCargando}
+                        onClick={() => guardarAvisoAdmin('')}
+                        className="bg-white border border-slate-300 text-slate-700 font-bold py-2 rounded-lg text-xs"
+                      >
+                        Apagar aviso
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1597,9 +1960,20 @@ export default function App() {
                         onChange={(e) => setRendMonto(e.target.value)}
                         className="w-full border rounded-lg p-2 text-sm bg-white select-text"
                       />
+                      <div className="bg-white border rounded-lg p-2 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-700 block">
+                          📷 Subir foto del ticket o entrega desde tu celular
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => setRendFotoFile(e.target.files?.[0] || null)}
+                          className="w-full text-xs text-slate-600"
+                        />
+                      </div>
                       <input
                         type="url"
-                        placeholder="Link a foto o ticket (Google Drive / Instagram, opcional)"
+                        placeholder="O pegá un link externo (opcional si subís foto)"
                         value={rendUrl}
                         onChange={(e) => setRendUrl(e.target.value)}
                         className="w-full border rounded-lg p-2 text-sm bg-white select-text"
@@ -1609,7 +1983,7 @@ export default function App() {
                         disabled={adminCargando}
                         className="w-full bg-sky-600 text-white font-bold py-2 rounded-lg text-xs"
                       >
-                        + Publicar en Transparencia
+                        {adminCargando ? 'Subiendo...' : '+ Publicar en Transparencia'}
                       </button>
                     </form>
 
