@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from './leaflet-setup';
 import RioClima from './RioClima';
+import DonarExterior from './DonarExterior';
 import 'leaflet.markercluster';
 import { createClient } from '@supabase/supabase-js';
 
@@ -1590,6 +1591,8 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            <DonarExterior />
           </div>
         </div>
       )}
