@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from './leaflet-setup';
 
+const CLORINDA_COORDS = [-25.2847, -57.7186];
+
 function weatherIcon(code) {
   if (code >= 95) return '⛈️';
   if (code >= 61 || (code >= 80 && code <= 82)) return '🌧️';
@@ -30,10 +32,12 @@ export default function RioClima({ mapRef }) {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [radarOn, setRadarOn] = useState(false);
+  const [vistaRegional, setVistaRegional] = useState(false);
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
 
   const radarLayerRef = useRef(null);
+  const prevViewRef = useRef(null);
 
   const cargarDatos = async () => {
     setLoading(true);
@@ -66,7 +70,7 @@ export default function RioClima({ mapRef }) {
     if (!radarOn || !playing || frames.length <= 1) return;
     const t = setInterval(() => {
       setFrameIdx((prev) => (prev + 1) % frames.length);
-    }, 900);
+    }, 1400);
     return () => clearInterval(t);
   }, [radarOn, playing, frames.length]);
 
@@ -82,10 +86,10 @@ export default function RioClima({ mapRef }) {
       return;
     }
 
-    const tileUrl = `${data.radar.host}${activeFrame.path}/256/{z}/{x}/{y}/6/1_1.png`;
+    const tileUrl = `${data.radar.host}${activeFrame.path}/256/{z}/{x}/{y}/2/1_1.png`;
     if (!radarLayerRef.current) {
       radarLayerRef.current = L.tileLayer(tileUrl, {
-        opacity: 0.65,
+        opacity: 0.72,
         zIndex: 350,
         maxNativeZoom: 7,
         maxZoom: 19,
@@ -106,9 +110,47 @@ export default function RioClima({ mapRef }) {
     };
   }, [mapRef]);
 
-  const toggleRadar = async () => {
+  const activarRadar = async () => {
     if (!data) await cargarDatos();
-    setRadarOn((prev) => !prev);
+    const map = mapRef?.current;
+    if (map && !radarOn) {
+      prevViewRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+      if (map.getZoom() > 7) {
+        map.setView(CLORINDA_COORDS, 6, { animate: true });
+        setVistaRegional(true);
+      }
+    }
+    setRadarOn(true);
+  };
+
+  const desactivarRadar = () => {
+    setRadarOn(false);
+    setVistaRegional(false);
+    const map = mapRef?.current;
+    if (map && prevViewRef.current) {
+      map.setView(prevViewRef.current.center, prevViewRef.current.zoom, { animate: true });
+      prevViewRef.current = null;
+    }
+  };
+
+  const toggleRadar = async () => {
+    if (radarOn) {
+      desactivarRadar();
+    } else {
+      await activarRadar();
+    }
+  };
+
+  const toggleVistaMapa = () => {
+    const map = mapRef?.current;
+    if (!map) return;
+    if (vistaRegional) {
+      map.setView(CLORINDA_COORDS, 13, { animate: true });
+      setVistaRegional(false);
+    } else {
+      map.setView(CLORINDA_COORDS, 6, { animate: true });
+      setVistaRegional(true);
+    }
   };
 
   const abrirModal = () => {
@@ -173,12 +215,13 @@ export default function RioClima({ mapRef }) {
                   {activeFrame?.tipo === 'pronostico' ? 'Pronóst.' : 'Radar'}{' '}
                   {formatHoraAr(activeFrame?.time)} hs
                 </span>
-                <span className="flex items-center gap-0.5" title="Intensidad de lluvia">
-                  <span className="w-2 h-2 rounded-full bg-sky-400" />
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                  <span className="w-2 h-2 rounded-full bg-amber-400" />
-                  <span className="w-2 h-2 rounded-full bg-red-500" />
-                </span>
+                <button
+                  type="button"
+                  onClick={toggleVistaMapa}
+                  className="bg-slate-800 text-sky-200 px-2 py-0.5 rounded-full border border-slate-600 font-bold"
+                >
+                  {vistaRegional ? '📍 Clorinda' : '🌎 Región'}
+                </button>
               </>
             ) : (
               <span>{loading ? 'Cargando radar...' : 'Radar no disponible ahora'}</span>
@@ -248,9 +291,9 @@ export default function RioClima({ mapRef }) {
               {/* Botón rápido para ver el radar en el mapa */}
               <button
                 type="button"
-                onClick={() => {
-                  setRadarOn(true);
+                onClick={async () => {
                   setModalOpen(false);
+                  await activarRadar();
                 }}
                 className="w-full bg-slate-900 text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 shadow"
               >
