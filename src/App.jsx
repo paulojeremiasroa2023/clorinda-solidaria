@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from './leaflet-setup';
+import RioClima from './RioClima';
 import 'leaflet.markercluster';
 import { createClient } from '@supabase/supabase-js';
 
@@ -1122,6 +1123,7 @@ export default function App() {
                   >
                     🚨 Emergencias
                   </button>
+                  <RioClima mapRef={mapRef} />
                   <button
                     onClick={() => setModalTransparencia(true)}
                     className="bg-white/95 text-slate-900 text-xs font-bold px-3 py-2.5 rounded-full shadow-lg border border-slate-300"
