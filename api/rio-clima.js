@@ -1,7 +1,9 @@
 const CLORINDA_LAT = -25.2847;
 const CLORINDA_LON = -57.7186;
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-async function fetchWithTimeout(url, options = {}, ms = 4500) {
+async function fetchWithTimeout(url, options = {}, ms = 5000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), ms);
   try {
@@ -18,6 +20,25 @@ function stripTags(html) {
     .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function toNum(v) {
+  if (v == null) return null;
+  const n = parseFloat(String(v).replace(',', '.').replace(/[^\d.-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatFechaPrefectura(raw) {
+  if (!raw) return null;
+  const meses = {
+    JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06',
+    JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12',
+    ENE: '01', ABR: '04', AGO: '08', DIC: '12',
+  };
+  const m = raw.match(/(\d{1,2})\/([A-Z]{3})\/\d{2,4}\s*-\s*(\d{2})(\d{2})/i);
+  if (!m) return raw;
+  const mes = meses[m[2].toUpperCase()] || m[2];
+  return `${m[1]}/${mes} • ${m[3]}:${m[4]} hs`;
 }
 
 async function getClima() {
@@ -46,9 +67,11 @@ async function getClima() {
 
   let prox24 = 0;
   let probMax24 = 0;
+  let hayTormenta = false;
   for (let i = idx + 1; i <= Math.min(times.length - 1, idx + 24); i++) {
     prox24 += Number(precs[i] || 0);
     probMax24 = Math.max(probMax24, Number(probs[i] || 0));
+    if (Number(codes[i] || 0) >= 95) hayTormenta = true;
   }
 
   const proximasHoras = [];
@@ -71,6 +94,7 @@ async function getClima() {
     lluviaUlt24h: Number(ult24.toFixed(1)),
     lluviaProx24h: Number(prox24.toFixed(1)),
     probMaxProx24h: Math.round(probMax24),
+    hayTormenta,
     proximasHoras,
   };
 }
@@ -89,41 +113,73 @@ async function getRioPrefectura() {
   const url = 'https://contenidosweb.prefecturanaval.gob.ar/alturas/';
   const r = await fetchWithTimeout(
     url,
-    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ClorindaSolidaria/1.0)' } },
-    5000
+    {
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'es-AR,es;q=0.9',
+      },
+    },
+    8500
   );
-  if (!r.ok) throw new Error(`Prefectura ${r.status}`);
+  if (!r.ok) throw new Error(`Prefectura HTTP ${r.status}`);
   const html = await r.text();
 
   const rows = html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-  const row = rows.find((tr) => /pilcomayo/i.test(tr));
-  if (!row) return { ok: false, url };
+  const row = rows.find((tr) => /data-label="Puerto:">\s*PILCOMAYO/i.test(tr) || />\s*PILCOMAYO\s*</i.test(tr));
+  if (!row) throw new Error('Fila PILCOMAYO no encontrada');
 
-  const cells = (row.match(/<t[dh][^>]*>[\s\S]*?<\/t[dh]>/gi) || []).map(stripTags).filter(Boolean);
-  const nums = cells
-    .map((c) => c.replace(',', '.'))
-    .filter((c) => /^\d+(\.\d{1,2})?$/.test(c))
-    .map(Number);
+  const campos = {};
+  const re = /<t[dh][^>]*data-label="([^"]+)"[^>]*>([\s\S]*?)<\/t[dh]>/gi;
+  let m;
+  while ((m = re.exec(row)) !== null) {
+    const key = m[1]
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '');
+    campos[key] = stripTags(m[2]);
+  }
 
-  const altura = nums[0] ?? null;
-  const estado = cells.find((c) => /(crece|baja|estac|inact)/i.test(c)) || null;
-  const fecha = cells.find((c) => /\d{1,2}[/-]\d{1,2}/.test(c) || /\d{1,2}:\d{2}/.test(c)) || null;
+  const altura = toNum(campos.ultimoregistro);
+  if (altura === null) throw new Error('Altura no legible');
+
+  const variacion = toNum(campos.variacion);
+  const periodoHoras = toNum(campos.periodo);
+  const anterior = toNum(campos.registroanterior);
+  const alerta = toNum(campos.alerta) ?? 5.35;
+  const evacuacion = toNum(campos.evacuacion) ?? 6.0;
+  const estado = campos.estado || '';
+
+  let nivel = 'normal';
+  if (/evac/i.test(estado) || altura >= evacuacion) nivel = 'evacuacion';
+  else if (/alert/i.test(estado) || altura >= alerta) nivel = 'alerta';
 
   return {
-    ok: altura !== null,
+    ok: true,
     puerto: 'Puerto Pilcomayo',
     rio: 'Río Paraguay',
     altura,
+    variacion,
+    periodoHoras,
+    anterior,
+    alerta,
+    evacuacion,
     estado,
-    fecha,
+    nivel,
+    fecha: formatFechaPrefectura(campos.fechahora),
     url,
   };
 }
 
 async function getAlertasSMN() {
   const url = 'https://ws.smn.gob.ar/alerts/type/AL';
-  const r = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 4500);
-  if (!r.ok) throw new Error(`SMN ${r.status}`);
+  const r = await fetchWithTimeout(
+    url,
+    { headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json', Referer: 'https://www.smn.gob.ar/' } },
+    3500
+  );
+  if (!r.ok) throw new Error(`SMN HTTP ${r.status}`);
   const data = await r.json();
   const list = Array.isArray(data) ? data : [];
 
@@ -160,7 +216,11 @@ export default async function handler(req, res) {
     rio:
       rioRes.status === 'fulfilled'
         ? rioRes.value
-        : { ok: false, url: 'https://contenidosweb.prefecturanaval.gob.ar/alturas/' },
+        : {
+            ok: false,
+            error: rioRes.reason?.message || 'Error',
+            url: 'https://contenidosweb.prefecturanaval.gob.ar/alturas/',
+          },
     smn:
       smnRes.status === 'fulfilled'
         ? smnRes.value

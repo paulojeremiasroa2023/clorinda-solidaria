@@ -20,6 +20,11 @@ function formatHoraAr(unixSec) {
   });
 }
 
+function fmtMetros(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '--';
+  return n.toFixed(2).replace('.', ',');
+}
+
 export default function RioClima({ mapRef }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -44,7 +49,7 @@ export default function RioClima({ mapRef }) {
         }
       }
     } catch {
-      // Silencioso: la UI muestra enlaces oficiales de respaldo
+      // Silencioso: la UI mantiene accesos oficiales
     } finally {
       setLoading(false);
     }
@@ -57,7 +62,6 @@ export default function RioClima({ mapRef }) {
   const frames = data?.radar?.frames || [];
   const activeFrame = frames[frameIdx] || null;
 
-  // Animación del radar cuando está prendido
   useEffect(() => {
     if (!radarOn || !playing || frames.length <= 1) return;
     const t = setInterval(() => {
@@ -66,7 +70,6 @@ export default function RioClima({ mapRef }) {
     return () => clearInterval(t);
   }, [radarOn, playing, frames.length]);
 
-  // Capa de RainViewer sobre tu Leaflet actual
   useEffect(() => {
     const map = mapRef?.current;
     if (!map) return;
@@ -117,10 +120,39 @@ export default function RioClima({ mapRef }) {
   const rio = data?.rio;
   const smn = data?.smn;
 
-  const rioLabel =
-    rio?.ok && typeof rio.altura === 'number'
-      ? `🌊 Río ${rio.altura.toFixed(2).replace('.', ',')}m`
-      : '🌊 Río y Clima';
+  const rioCrece = rio?.ok && (/crece/i.test(rio.estado || '') || (rio.variacion ?? 0) > 0);
+  const rioBaja = rio?.ok && (/baja/i.test(rio.estado || '') || (rio.variacion ?? 0) < 0);
+  const flechaRio = rioCrece ? '▲' : rioBaja ? '▼' : '';
+
+  const rioBtnStyle =
+    rio?.ok && rio.nivel === 'evacuacion'
+      ? 'bg-red-600 text-white border-red-400'
+      : rio?.ok && rio.nivel === 'alerta'
+      ? 'bg-amber-500 text-slate-950 border-amber-300'
+      : 'bg-white/95 text-slate-900 border-slate-200';
+
+  const rioLabel = rio?.ok
+    ? `🌊 ${fmtMetros(rio.altura)}m ${flechaRio}`.trim()
+    : '🌊 Río y Clima';
+
+  const escalaMax = rio?.ok ? Math.max(10, Math.ceil(rio.altura + 1)) : 10;
+  const pctActual = rio?.ok ? Math.min(100, Math.max(4, (rio.altura / escalaMax) * 100)) : 0;
+  const pctAlerta = rio?.ok ? Math.min(100, ((rio.alerta ?? 5.35) / escalaMax) * 100) : 53.5;
+  const pctEvac = rio?.ok ? Math.min(100, ((rio.evacuacion ?? 6.0) / escalaMax) * 100) : 60;
+
+  const cardRioStyle =
+    rio?.nivel === 'evacuacion'
+      ? 'border-red-300 bg-red-50/80'
+      : rio?.nivel === 'alerta'
+      ? 'border-amber-300 bg-amber-50/80'
+      : 'border-sky-200 bg-sky-50/70';
+
+  const badgeRioStyle =
+    rio?.nivel === 'evacuacion'
+      ? 'bg-red-600 text-white'
+      : rio?.nivel === 'alerta'
+      ? 'bg-amber-500 text-slate-950'
+      : 'bg-sky-600 text-white';
 
   return (
     <>
@@ -170,12 +202,9 @@ export default function RioClima({ mapRef }) {
           <button
             type="button"
             onClick={abrirModal}
-            className="bg-white/95 text-slate-900 text-xs font-bold px-3 py-2 rounded-full shadow-lg border border-slate-200 flex items-center gap-1"
+            className={`text-xs font-bold px-3 py-2 rounded-full shadow-lg border flex items-center gap-1 transition ${rioBtnStyle}`}
           >
             <span>{rioLabel}</span>
-            {smn?.alertas?.length > 0 && (
-              <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
-            )}
           </button>
         </div>
       </div>
@@ -194,7 +223,7 @@ export default function RioClima({ mapRef }) {
                 <div>
                   <h2 className="font-bold text-base text-slate-900">🌊 Río y Clima • Clorinda</h2>
                   <p className="text-[11px] text-slate-500">
-                    Datos meteorológicos e hidrológicos en tiempo real
+                    Monitoreo en vivo para la emergencia hídrica
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
@@ -230,36 +259,91 @@ export default function RioClima({ mapRef }) {
               </button>
 
               {/* Bloque Río Paraguay - Puerto Pilcomayo */}
-              <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-sky-900">Río Paraguay • Puerto Pilcomayo</span>
+              <div className={`rounded-xl border p-3.5 space-y-2.5 ${cardRioStyle}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">Río Paraguay • Puerto Pilcomayo</span>
                   <a
                     href={rio?.url || 'https://contenidosweb.prefecturanaval.gob.ar/alturas/'}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-[11px] font-bold text-sky-700 underline"
+                    className="text-[11px] font-bold text-sky-700 underline shrink-0"
                   >
                     Prefectura ↗
                   </a>
                 </div>
 
                 {rio?.ok ? (
-                  <div className="flex items-baseline justify-between pt-1">
-                    <div>
-                      <span className="text-2xl font-extrabold text-slate-900">
-                        {rio.altura.toFixed(2).replace('.', ',')} m
-                      </span>
-                      {rio.estado && (
-                        <span className="ml-2 text-xs font-bold px-2 py-0.5 rounded-full bg-white text-sky-800 border border-sky-200">
-                          {rio.estado}
+                  <>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-3xl font-black tracking-tight text-slate-900">
+                          {fmtMetros(rio.altura)} m
                         </span>
+                        {rio.estado && (
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase ${badgeRioStyle}`}>
+                            {rio.estado}
+                          </span>
+                        )}
+                      </div>
+                      {rio.fecha && (
+                        <span className="text-[11px] font-semibold text-slate-600">{rio.fecha}</span>
                       )}
                     </div>
-                    {rio.fecha && <span className="text-[11px] text-slate-500">{rio.fecha}</span>}
-                  </div>
+
+                    <div className="text-xs text-slate-700 flex flex-wrap gap-x-3 gap-y-1">
+                      {typeof rio.variacion === 'number' && (
+                        <span>
+                          Variación:{' '}
+                          <strong className={rio.variacion > 0 ? 'text-red-700' : rio.variacion < 0 ? 'text-emerald-700' : ''}>
+                            {rio.variacion > 0 ? '+' : ''}
+                            {fmtMetros(rio.variacion)} m
+                          </strong>
+                          {rio.periodoHoras ? ` (últ. ${rio.periodoHoras} h)` : ''}
+                        </span>
+                      )}
+                      {typeof rio.anterior === 'number' && (
+                        <span className="text-slate-500">Anterior: {fmtMetros(rio.anterior)} m</span>
+                      )}
+                    </div>
+
+                    {/* Barra visual de referencia Alerta / Evacuación */}
+                    <div className="pt-1 space-y-1">
+                      <div className="relative h-2.5 w-full rounded-full bg-white/90 border border-slate-200 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            rio.nivel === 'evacuacion'
+                              ? 'bg-red-600'
+                              : rio.nivel === 'alerta'
+                              ? 'bg-amber-500'
+                              : 'bg-sky-500'
+                          }`}
+                          style={{ width: `${pctActual}%` }}
+                        />
+                        <div
+                          className="absolute top-0 bottom-0 w-0.5 bg-amber-600"
+                          style={{ left: `${pctAlerta}%` }}
+                          title={`Alerta: ${fmtMetros(rio.alerta)} m`}
+                        />
+                        <div
+                          className="absolute top-0 bottom-0 w-0.5 bg-red-900"
+                          style={{ left: `${pctEvac}%` }}
+                          title={`Evacuación: ${fmtMetros(rio.evacuacion)} m`}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] font-semibold text-slate-600">
+                        <span>Alerta: {fmtMetros(rio.alerta)} m</span>
+                        <span>Evacuación: {fmtMetros(rio.evacuacion)} m</span>
+                        {rio.altura >= rio.evacuacion && (
+                          <span className="text-red-700 font-bold">
+                            +{fmtMetros(rio.altura - rio.evacuacion)} m sobre evac.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </>
                 ) : (
                   <p className="text-xs text-slate-600">
-                    El servidor de Prefectura no respondió en este momento. Podés ver la tabla oficial directo en{' '}
+                    No pudimos leer la tabla automática de Prefectura ahora. Podés consultar el último registro en{' '}
                     <a
                       href="https://contenidosweb.prefecturanaval.gob.ar/alturas/"
                       target="_blank"
@@ -302,7 +386,6 @@ export default function RioClima({ mapRef }) {
                     </div>
                   </div>
 
-                  {/* Próximas 12 horas */}
                   {clima.proximasHoras?.length > 0 && (
                     <div className="rounded-xl border border-slate-200 p-2.5">
                       <div className="text-[11px] font-bold text-slate-600 mb-2">
@@ -334,19 +417,20 @@ export default function RioClima({ mapRef }) {
                 </div>
               )}
 
-              {/* Alertas SMN */}
+              {/* Alertas meteorológicas + SMN */}
               <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-amber-900">⚠️ Alertas Oficiales (SMN)</span>
+                  <span className="text-xs font-bold text-amber-900">⚠️ Alertas Meteorológicas</span>
                   <a
                     href="https://www.smn.gob.ar/alertas"
                     target="_blank"
                     rel="noreferrer"
                     className="text-[11px] font-bold text-amber-800 underline"
                   >
-                    Ver SMN ↗
+                    Mapa SMN ↗
                   </a>
                 </div>
+
                 {smn?.alertas?.length > 0 ? (
                   <div className="space-y-1.5">
                     {smn.alertas.map((a, idx) => (
@@ -356,16 +440,29 @@ export default function RioClima({ mapRef }) {
                       </div>
                     ))}
                   </div>
+                ) : clima?.ok && (clima.hayTormenta || clima.lluviaProx24h >= 20) ? (
+                  <p className="text-xs text-amber-950 font-medium">
+                    Se prevén lluvias importantes ({clima.lluviaProx24h} mm en las próximas 24 h). Consultá los avisos oficiales vigentes en el{' '}
+                    <a
+                      href="https://www.smn.gob.ar/alertas"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-bold underline"
+                    >
+                      SMN
+                    </a>
+                    .
+                  </p>
                 ) : (
                   <p className="text-xs text-slate-600">
-                    Sin alertas específicas devueltas en el feed automático para Pilcomayo/Formosa. Confirmá siempre en el{' '}
+                    Para verificar alertas amarillas, naranjas o a muy corto plazo en Pilcomayo, consultá directo el{' '}
                     <a
                       href="https://www.smn.gob.ar/alertas"
                       target="_blank"
                       rel="noreferrer"
                       className="font-bold text-amber-800 underline"
                     >
-                      mapa oficial del SMN
+                      sistema oficial del SMN
                     </a>
                     .
                   </p>
@@ -373,7 +470,7 @@ export default function RioClima({ mapRef }) {
               </div>
 
               <div className="text-[10px] text-slate-400 text-center pt-1">
-                Fuentes: Open-Meteo • RainViewer • Prefectura Naval • SMN
+                Fuentes: Prefectura Naval • Open-Meteo • RainViewer • SMN
               </div>
             </div>
           </div>,
