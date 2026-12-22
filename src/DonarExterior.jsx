@@ -38,7 +38,7 @@ export default function DonarExterior() {
             {USDT_ADDRESS}
           </p>
           <p className="text-[10px] text-amber-800 font-semibold mt-1">
-            ⚠️ Enviar únicamente USDT por red {USDT_RED} (AstroPay)
+            ⚠️ Enviar únicamente USDT por red {USDT_RED} (desde cualquier billetera cripto)
           </p>
         </div>
         <button
