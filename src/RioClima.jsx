@@ -34,7 +34,7 @@ export default function RioClima({ mapRef }) {
   const [radarOn, setRadarOn] = useState(false);
   const [vistaRegional, setVistaRegional] = useState(false);
   const [frameIdx, setFrameIdx] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  const [playing, setPlaying] = useState(false);
 
   const radarLayerRef = useRef(null);
   const prevViewRef = useRef(null);
@@ -70,7 +70,7 @@ export default function RioClima({ mapRef }) {
     if (!radarOn || !playing || frames.length <= 1) return;
     const t = setInterval(() => {
       setFrameIdx((prev) => (prev + 1) % frames.length);
-    }, 1400);
+    }, 1600);
     return () => clearInterval(t);
   }, [radarOn, playing, frames.length]);
 
@@ -115,16 +115,18 @@ export default function RioClima({ mapRef }) {
     const map = mapRef?.current;
     if (map && !radarOn) {
       prevViewRef.current = { center: map.getCenter(), zoom: map.getZoom() };
-      if (map.getZoom() > 7) {
-        map.setView(CLORINDA_COORDS, 6, { animate: true });
-        setVistaRegional(true);
+      if (map.getZoom() > 10) {
+        map.setView(CLORINDA_COORDS, 10, { animate: true });
       }
+      setVistaRegional(false);
     }
+    setPlaying(false);
     setRadarOn(true);
   };
 
   const desactivarRadar = () => {
     setRadarOn(false);
+    setPlaying(false);
     setVistaRegional(false);
     const map = mapRef?.current;
     if (map && prevViewRef.current) {
@@ -145,10 +147,10 @@ export default function RioClima({ mapRef }) {
     const map = mapRef?.current;
     if (!map) return;
     if (vistaRegional) {
-      map.setView(CLORINDA_COORDS, 13, { animate: true });
+      map.setView(CLORINDA_COORDS, 12, { animate: true });
       setVistaRegional(false);
     } else {
-      map.setView(CLORINDA_COORDS, 6, { animate: true });
+      map.setView(CLORINDA_COORDS, 8, { animate: true });
       setVistaRegional(true);
     }
   };
@@ -200,31 +202,40 @@ export default function RioClima({ mapRef }) {
     <>
       <div className="absolute bottom-full mb-2 left-0 flex flex-col items-start gap-1.5 pointer-events-auto z-[450]">
         {radarOn && (
-          <div className="bg-slate-900/95 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-full shadow-lg border border-sky-500/50 flex items-center gap-2 backdrop-blur-sm">
-            {frames.length > 0 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setPlaying((p) => !p)}
-                  className="bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded-full font-bold"
-                  aria-label={playing ? 'Pausar radar' : 'Reproducir radar'}
-                >
-                  {playing ? '⏸' : '▶'}
-                </button>
-                <span>
-                  {activeFrame?.tipo === 'pronostico' ? 'Pronóst.' : 'Radar'}{' '}
-                  {formatHoraAr(activeFrame?.time)} hs
-                </span>
-                <button
-                  type="button"
-                  onClick={toggleVistaMapa}
-                  className="bg-slate-800 text-sky-200 px-2 py-0.5 rounded-full border border-slate-600 font-bold"
-                >
-                  {vistaRegional ? '📍 Clorinda' : '🌎 Región'}
-                </button>
-              </>
-            ) : (
-              <span>{loading ? 'Cargando radar...' : 'Radar no disponible ahora'}</span>
+          <div className="bg-slate-900/95 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-2xl shadow-lg border border-sky-500/50 flex flex-col gap-1 backdrop-blur-sm">
+            <div className="flex items-center gap-2">
+              {frames.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setPlaying((p) => !p)}
+                    className="bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded-full font-bold"
+                    aria-label={playing ? 'Pausar radar' : 'Reproducir radar'}
+                  >
+                    {playing ? '⏸' : '▶'}
+                  </button>
+                  <span>
+                    {activeFrame?.tipo === 'pronostico' ? 'Pronóst.' : 'Radar'}{' '}
+                    {formatHoraAr(activeFrame?.time)} hs
+                  </span>
+                  <button
+                    type="button"
+                    onClick={toggleVistaMapa}
+                    className="bg-slate-800 text-sky-200 px-2 py-0.5 rounded-full border border-slate-600 font-bold"
+                  >
+                    {vistaRegional ? '📍 Clorinda' : '🌎 Región'}
+                  </button>
+                </>
+              ) : (
+                <span>{loading ? 'Cargando radar...' : 'Radar no disponible ahora'}</span>
+              )}
+            </div>
+            {clima?.ok && (
+              <div className="text-[10px] text-slate-300 pl-0.5">
+                {clima.lluviaAhora > 0
+                  ? `🌧️ Lluvia activa en Clorinda (${clima.lluviaAhora} mm/h)`
+                  : `Sin lluvias sobre Clorinda ahora • Próx. 24h: ${clima.lluviaProx24h} mm`}
+              </div>
             )}
           </div>
         )}
