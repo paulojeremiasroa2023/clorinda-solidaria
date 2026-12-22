@@ -11,7 +11,7 @@ function getSupabase() {
   return createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-async function fetchWithTimeout(url, options = {}, ms = 4500) {
+async function fetchWithTimeout(url, options = {}, ms = 5000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), ms);
   try {
@@ -127,7 +127,7 @@ async function getRioPrefectura() {
         'Accept-Language': 'es-AR,es;q=0.9',
       },
     },
-    4500
+    6000
   );
   if (!r.ok) throw new Error(`Prefectura HTTP ${r.status}`);
   const html = await r.text();
@@ -189,9 +189,13 @@ async function getRioSupabase() {
     .eq('clave', 'rio_pilcomayo')
     .maybeSingle();
   if (error || !data?.valor) return null;
-  const parsed = JSON.parse(data.valor);
-  if (!parsed?.ok || typeof parsed.altura !== 'number') return null;
-  return { ...parsed, fuente: 'prefectura_guardado', syncedAt: data.updated_at, url: PREFECTURA_URL };
+  try {
+    const parsed = JSON.parse(data.valor);
+    if (!parsed?.ok || typeof parsed.altura !== 'number') return null;
+    return { ...parsed, fuente: 'prefectura_guardado', syncedAt: data.updated_at, url: PREFECTURA_URL };
+  } catch {
+    return null;
+  }
 }
 
 async function getAlertasSMN() {
@@ -224,45 +228,50 @@ async function getAlertasSMN() {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
 
-  const [climaRes, radarRes, rioLiveRes, rioDbRes, smnRes] = await Promise.allSettled([
-    getClima(),
-    getRadar(),
-    getRioPrefectura(),
-    getRioSupabase(),
-    getAlertasSMN(),
-  ]);
+  try {
+    const [climaRes, radarRes, rioLiveRes, rioDbRes, smnRes] = await Promise.allSettled([
+      getClima(),
+      getRadar(),
+      getRioPrefectura(),
+      getRioSupabase(),
+      getAlertasSMN(),
+    ]);
 
-  let rio;
-  if (rioLiveRes.status === 'fulfilled' && rioLiveRes.value?.ok) {
-    rio = rioLiveRes.value;
-    const supabase = getSupabase();
-    if (supabase) {
-      await supabase
-        .from('configuracion')
-        .upsert(
-          { clave: 'rio_pilcomayo', valor: JSON.stringify(rio), updated_at: new Date().toISOString() },
-          { onConflict: 'clave' }
-        )
-        .catch(() => {});
+    let rio;
+    if (rioLiveRes.status === 'fulfilled' && rioLiveRes.value?.ok) {
+      rio = rioLiveRes.value;
+      const supabase = getSupabase();
+      if (supabase) {
+        try {
+          await supabase.from('configuracion').upsert(
+            { clave: 'rio_pilcomayo', valor: JSON.stringify(rio), updated_at: new Date().toISOString() },
+            { onConflict: 'clave' }
+          );
+        } catch {
+          // Si falla el cacheo, devolvemos igual el dato en vivo
+        }
+      }
+    } else if (rioDbRes.status === 'fulfilled' && rioDbRes.value?.ok) {
+      rio = rioDbRes.value;
+    } else {
+      rio = {
+        ok: false,
+        error: rioLiveRes.reason?.message || 'Sin respuesta de Prefectura',
+        url: PREFECTURA_URL,
+      };
     }
-  } else if (rioDbRes.status === 'fulfilled' && rioDbRes.value?.ok) {
-    rio = rioDbRes.value;
-  } else {
-    rio = {
-      ok: false,
-      error: rioLiveRes.reason?.message || 'Sin respuesta de Prefectura',
-      url: PREFECTURA_URL,
-    };
-  }
 
-  res.status(200).json({
-    actualizado: new Date().toISOString(),
-    clima: climaRes.status === 'fulfilled' ? climaRes.value : { ok: false },
-    radar: radarRes.status === 'fulfilled' ? radarRes.value : { ok: false, frames: [] },
-    rio,
-    smn:
-      smnRes.status === 'fulfilled'
-        ? smnRes.value
-        : { ok: false, alertas: [], url: 'https://www.smn.gob.ar/alertas' },
-  });
+    res.status(200).json({
+      actualizado: new Date().toISOString(),
+      clima: climaRes.status === 'fulfilled' ? climaRes.value : { ok: false },
+      radar: radarRes.status === 'fulfilled' ? radarRes.value : { ok: false, frames: [] },
+      rio,
+      smn:
+        smnRes.status === 'fulfilled'
+          ? smnRes.value
+          : { ok: false, alertas: [], url: 'https://www.smn.gob.ar/alertas' },
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || 'Error interno' });
+  }
 }
