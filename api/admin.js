@@ -46,6 +46,16 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
+    if (action === 'guardar_rio') {
+      const payload = typeof valor === 'string' ? valor : JSON.stringify(valor || {});
+      const { error } = await supabase.from('configuracion').upsert(
+        { clave: 'rio_pilcomayo', valor: payload, updated_at: new Date().toISOString() },
+        { onConflict: 'clave' }
+      );
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
     if (action === 'sumar_alias') {
       const num = Number(monto);
       if (!num || num <= 0) return res.status(400).json({ error: 'Monto inválido' });

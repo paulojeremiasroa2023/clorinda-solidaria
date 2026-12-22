@@ -1,9 +1,17 @@
+import { createClient } from '@supabase/supabase-js';
+
 const CLORINDA_LAT = -25.2847;
 const CLORINDA_LON = -57.7186;
+const PREFECTURA_URL = 'https://contenidosweb.prefecturanaval.gob.ar/alturas/';
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-async function fetchWithTimeout(url, options = {}, ms = 5000) {
+function getSupabase() {
+  if (!process.env.VITE_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  return createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+async function fetchWithTimeout(url, options = {}, ms = 4500) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), ms);
   try {
@@ -110,9 +118,8 @@ async function getRadar() {
 }
 
 async function getRioPrefectura() {
-  const url = 'https://contenidosweb.prefecturanaval.gob.ar/alturas/';
   const r = await fetchWithTimeout(
-    url,
+    PREFECTURA_URL,
     {
       headers: {
         'User-Agent': BROWSER_UA,
@@ -120,7 +127,7 @@ async function getRioPrefectura() {
         'Accept-Language': 'es-AR,es;q=0.9',
       },
     },
-    8500
+    4500
   );
   if (!r.ok) throw new Error(`Prefectura HTTP ${r.status}`);
   const html = await r.text();
@@ -168,8 +175,23 @@ async function getRioPrefectura() {
     estado,
     nivel,
     fecha: formatFechaPrefectura(campos.fechahora),
-    url,
+    fuente: 'prefectura_vivo',
+    url: PREFECTURA_URL,
   };
+}
+
+async function getRioSupabase() {
+  const supabase = getSupabase();
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('configuracion')
+    .select('valor, updated_at')
+    .eq('clave', 'rio_pilcomayo')
+    .maybeSingle();
+  if (error || !data?.valor) return null;
+  const parsed = JSON.parse(data.valor);
+  if (!parsed?.ok || typeof parsed.altura !== 'number') return null;
+  return { ...parsed, fuente: 'prefectura_guardado', syncedAt: data.updated_at, url: PREFECTURA_URL };
 }
 
 async function getAlertasSMN() {
@@ -177,7 +199,7 @@ async function getAlertasSMN() {
   const r = await fetchWithTimeout(
     url,
     { headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json', Referer: 'https://www.smn.gob.ar/' } },
-    3500
+    3000
   );
   if (!r.ok) throw new Error(`SMN HTTP ${r.status}`);
   const data = await r.json();
@@ -200,27 +222,44 @@ async function getAlertasSMN() {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+  res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
 
-  const [climaRes, radarRes, rioRes, smnRes] = await Promise.allSettled([
+  const [climaRes, radarRes, rioLiveRes, rioDbRes, smnRes] = await Promise.allSettled([
     getClima(),
     getRadar(),
     getRioPrefectura(),
+    getRioSupabase(),
     getAlertasSMN(),
   ]);
+
+  let rio;
+  if (rioLiveRes.status === 'fulfilled' && rioLiveRes.value?.ok) {
+    rio = rioLiveRes.value;
+    const supabase = getSupabase();
+    if (supabase) {
+      await supabase
+        .from('configuracion')
+        .upsert(
+          { clave: 'rio_pilcomayo', valor: JSON.stringify(rio), updated_at: new Date().toISOString() },
+          { onConflict: 'clave' }
+        )
+        .catch(() => {});
+    }
+  } else if (rioDbRes.status === 'fulfilled' && rioDbRes.value?.ok) {
+    rio = rioDbRes.value;
+  } else {
+    rio = {
+      ok: false,
+      error: rioLiveRes.reason?.message || 'Sin respuesta de Prefectura',
+      url: PREFECTURA_URL,
+    };
+  }
 
   res.status(200).json({
     actualizado: new Date().toISOString(),
     clima: climaRes.status === 'fulfilled' ? climaRes.value : { ok: false },
     radar: radarRes.status === 'fulfilled' ? radarRes.value : { ok: false, frames: [] },
-    rio:
-      rioRes.status === 'fulfilled'
-        ? rioRes.value
-        : {
-            ok: false,
-            error: rioRes.reason?.message || 'Error',
-            url: 'https://contenidosweb.prefecturanaval.gob.ar/alturas/',
-          },
+    rio,
     smn:
       smnRes.status === 'fulfilled'
         ? smnRes.value
