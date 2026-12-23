@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import ModalHistoriaIG from './HistoriaIG';
 import { AdminDonacionesPanel, AdminRendicionesPanel } from './AdminTransparencia';
 import L from './leaflet-setup';
 import RioClima from './RioClima';
@@ -150,6 +151,7 @@ export default function App() {
 
   // Tarjeta del punto seleccionado
   const [puntoActivo, setPuntoActivo] = useState(null);
+  const [puntoHistoriaIG, setPuntoHistoriaIG] = useState(null);
   const [mostrandoCierre, setMostrandoCierre] = useState(false);
   const [ultimos4, setUltimos4] = useState('');
   const [cerrandoPunto, setCerrandoPunto] = useState(false);
@@ -1221,6 +1223,14 @@ export default function App() {
                 </button>
               </div>
 
+              <button
+                type="button"
+                onClick={() => setPuntoHistoriaIG(puntoActivo)}
+                className="w-full bg-gradient-to-r from-fuchsia-600 via-pink-600 to-amber-500 text-white text-center py-2.5 px-3 rounded-xl font-bold text-xs shadow-sm active:opacity-85"
+              >
+                📸 Compartir en Historia de Instagram
+              </button>
+
               <div className="border-t pt-2 space-y-1.5">
                 {!mostrandoCierre ? (
                   <div className="flex items-center justify-between gap-2">
@@ -1743,6 +1753,14 @@ export default function App() {
       )}
 
       {/* Modal: Panel Administrador */}
+      <ModalHistoriaIG
+        punto={puntoHistoriaIG}
+        categorias={CATEGORIAS}
+        formatearFechaHora={formatearFechaHora}
+        linkParam="donacion"
+        onClose={() => setPuntoHistoriaIG(null)}
+      />
+
       {modalAdmin && (
         <div className="fixed inset-0 bg-black/60 z-[2000] flex items-end sm:items-center justify-center p-2">
           <div className="bg-white w-full max-w-md rounded-2xl p-4 space-y-4 max-h-[90dvh] overflow-y-auto">
