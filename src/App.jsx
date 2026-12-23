@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AdminDonacionesPanel, AdminRendicionesPanel } from './AdminTransparencia';
 import L from './leaflet-setup';
 import RioClima from './RioClima';
 import DonarExterior from './DonarExterior';
@@ -1886,128 +1887,24 @@ export default function App() {
                 )}
 
                 {adminTab === 'donaciones' && (
-                  <div className="space-y-3">
-                    <form onSubmit={registrarAlias} className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2">
-                      <p className="text-xs font-bold text-emerald-900">💰 Sumar transferencia por Alias</p>
-                      <input
-                        type="number"
-                        required
-                        placeholder="Monto recibido ($)"
-                        value={aliasMonto}
-                        onChange={(e) => setAliasMonto(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <input
-                        placeholder="Nombre del donante (opcional)"
-                        value={aliasDonante}
-                        onChange={(e) => setAliasDonante(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <button
-                        type="submit"
-                        disabled={adminCargando}
-                        className="w-full bg-emerald-600 text-white font-bold py-2 rounded-lg text-xs"
-                      >
-                        + Sumar al contador público
-                      </button>
-                    </form>
-
-                    <div className="space-y-1.5">
-                      <p className="text-xs font-bold text-slate-700">Últimas donaciones (podés borrar pruebas)</p>
-                      {donaciones.slice(0, 15).map((d) => (
-                        <div key={d.id} className="border rounded-xl px-2.5 py-2 flex justify-between items-center gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">
-                              ${Number(d.monto).toLocaleString('es-AR')} • {d.donante || 'Anónimo'}
-                            </p>
-                            <p className="text-[10px] text-slate-400">
-                              {d.origen} {d.created_at ? `• ${formatearFechaHora(d.created_at)}` : ''}
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => eliminarDonacionAdmin(d.id)}
-                            disabled={adminCargando}
-                            className="text-red-600 text-xs font-bold px-2 py-1 rounded border border-red-200 shrink-0"
-                          >
-                            Borrar
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <AdminDonacionesPanel
+                    donaciones={donaciones}
+                    adminCargando={adminCargando}
+                    llamarAdmin={llamarAdmin}
+                    eliminarDonacionAdmin={eliminarDonacionAdmin}
+                    formatearFechaHora={formatearFechaHora}
+                  />
                 )}
 
                 {adminTab === 'rendiciones' && (
-                  <div className="space-y-3">
-                    <form onSubmit={registrarRendicion} className="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-2">
-                      <p className="text-xs font-bold text-sky-900">📦 Publicar compra o entrega</p>
-                      <input
-                        required
-                        placeholder="Título (ej: 50 bidones de agua y lavandina)"
-                        value={rendTitulo}
-                        onChange={(e) => setRendTitulo(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <textarea
-                        required
-                        rows={2}
-                        placeholder="Detalle (ej: Entregados en Barrio Porteño Norte)"
-                        value={rendDetalle}
-                        onChange={(e) => setRendDetalle(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <input
-                        type="number"
-                        placeholder="Monto invertido ($) (opcional)"
-                        value={rendMonto}
-                        onChange={(e) => setRendMonto(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <div className="bg-white border rounded-lg p-2 space-y-1">
-                        <label className="text-[11px] font-bold text-slate-700 block">
-                          📷 Subir foto del ticket o entrega desde tu celular
-                        </label>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => setRendFotoFile(e.target.files?.[0] || null)}
-                          className="w-full text-xs text-slate-600"
-                        />
-                      </div>
-                      <input
-                        type="url"
-                        placeholder="O pegá un link externo (opcional si subís foto)"
-                        value={rendUrl}
-                        onChange={(e) => setRendUrl(e.target.value)}
-                        className="w-full border rounded-lg p-2 text-sm bg-white select-text"
-                      />
-                      <button
-                        type="submit"
-                        disabled={adminCargando}
-                        className="w-full bg-sky-600 text-white font-bold py-2 rounded-lg text-xs"
-                      >
-                        {adminCargando ? 'Subiendo...' : '+ Publicar en Transparencia'}
-                      </button>
-                    </form>
-
-                    {rendiciones.map((r) => (
-                      <div key={r.id} className="border rounded-xl px-2.5 py-2 flex justify-between items-center gap-2">
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold truncate">{r.titulo}</p>
-                          <p className="text-[10px] text-slate-500 truncate">
-                            ${Number(r.monto || 0).toLocaleString('es-AR')} • {r.detalle}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => eliminarRendicionAdmin(r.id)}
-                          disabled={adminCargando}
-                          className="text-red-600 text-xs font-bold px-2 py-1 rounded border border-red-200 shrink-0"
-                        >
-                          Borrar
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <AdminRendicionesPanel
+                    rendiciones={rendiciones}
+                    adminCargando={adminCargando}
+                    llamarAdmin={llamarAdmin}
+                    subirFotoServidor={subirFotoServidor}
+                    pinInput={pinInput}
+                    eliminarRendicionAdmin={eliminarRendicionAdmin}
+                  />
                 )}
               </div>
             )}

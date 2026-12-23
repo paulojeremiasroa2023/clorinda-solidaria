@@ -13,6 +13,7 @@ export default async function handler(req, res) {
     action,
     monto,
     donante,
+    origen,
     puntoId,
     donacionId,
     rendicionId,
@@ -59,11 +60,29 @@ export default async function handler(req, res) {
     if (action === 'sumar_alias') {
       const num = Number(monto);
       if (!num || num <= 0) return res.status(400).json({ error: 'Monto inválido' });
+      const medio = origen ? String(origen).trim() : 'alias';
       const { error } = await supabase.from('donaciones').insert({
         monto: num,
-        origen: 'alias',
+        origen: medio,
         donante: (donante || 'Transferencia Alias').trim(),
       });
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'editar_donacion') {
+      if (!donacionId) return res.status(400).json({ error: 'Falta donacionId' });
+      const num = Number(monto);
+      if (!num || num <= 0) return res.status(400).json({ error: 'Monto inválido' });
+      const updateData = {
+        monto: num,
+        donante: String(donante || 'Anónimo').trim(),
+      };
+      if (origen) updateData.origen = String(origen).trim();
+      const { error } = await supabase
+        .from('donaciones')
+        .update(updateData)
+        .eq('id', donacionId);
       if (error) throw error;
       return res.status(200).json({ ok: true });
     }
@@ -86,6 +105,25 @@ export default async function handler(req, res) {
         monto: num,
         comprobante_url: comprobante_url ? String(comprobante_url).trim() : null,
       });
+      if (error) throw error;
+      return res.status(200).json({ ok: true });
+    }
+
+    if (action === 'editar_rendicion') {
+      if (!rendicionId) return res.status(400).json({ error: 'Falta rendicionId' });
+      const num = Number(monto) || 0;
+      if (!titulo || !detalle) {
+        return res.status(400).json({ error: 'Completá título y detalle de la rendición' });
+      }
+      const { error } = await supabase
+        .from('rendiciones')
+        .update({
+          titulo: String(titulo).trim(),
+          detalle: String(detalle).trim(),
+          monto: num,
+          comprobante_url: comprobante_url ? String(comprobante_url).trim() : null,
+        })
+        .eq('id', rendicionId);
       if (error) throw error;
       return res.status(200).json({ ok: true });
     }
