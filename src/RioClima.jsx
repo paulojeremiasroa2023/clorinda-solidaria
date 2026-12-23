@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from './leaflet-setup';
+import { useRelieveMapa, PanelRelieve } from './RelieveMapa';
 
 const CLORINDA_COORDS = [-25.2847, -57.7186];
 
@@ -35,6 +36,7 @@ export default function RioClima({ mapRef }) {
   const [vistaRegional, setVistaRegional] = useState(false);
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const relieve = useRelieveMapa(mapRef);
 
   const radarLayerRef = useRef(null);
   const prevViewRef = useRef(null);
@@ -201,6 +203,7 @@ export default function RioClima({ mapRef }) {
   return (
     <>
       <div className="absolute bottom-full mb-2 left-0 flex flex-col items-start gap-1.5 pointer-events-auto z-[450]">
+        <PanelRelieve relieve={relieve} />
         {radarOn && (
           <div className="bg-slate-900/95 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-2xl shadow-lg border border-sky-500/50 flex flex-col gap-1 backdrop-blur-sm">
             <div className="flex items-center gap-2">
@@ -240,7 +243,7 @@ export default function RioClima({ mapRef }) {
           </div>
         )}
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
             onClick={toggleRadar}
@@ -251,6 +254,18 @@ export default function RioClima({ mapRef }) {
             }`}
           >
             {radarOn ? '🌧️ Radar ON' : '🌧️ Lluvia'}
+          </button>
+
+          <button
+            type="button"
+            onClick={relieve.toggleActivo}
+            className={`text-xs font-bold px-3 py-2 rounded-full shadow-lg border transition ${
+              relieve.activo
+                ? 'bg-amber-400 text-slate-950 border-amber-300'
+                : 'bg-slate-900/90 text-white border-slate-700'
+            }`}
+          >
+            {relieve.activo ? '⚠️ Riesgo ON' : '⚠️ Riesgo'}
           </button>
 
           <button
