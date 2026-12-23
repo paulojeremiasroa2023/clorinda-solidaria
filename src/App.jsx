@@ -1833,15 +1833,23 @@ export default function App() {
                             reps > 0 ? 'bg-amber-50 border-amber-300' : ''
                           }`}
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalAdmin(false);
+                              setFiltro('todos');
+                              abrirEnMapa(p);
+                            }}
+                            className="min-w-0 flex-1 text-left active:opacity-70"
+                          >
+                            <p className="text-xs font-bold truncate text-slate-900">
                               {cat.emoji} {p.titulo}
                             </p>
                             <p className="text-[11px] text-slate-500 truncate">
                               🕒 {formatearFechaHora(p.created_at)} • {p.contactos || 0} contactos
-                              {reps > 0 ? ` • ⚠️ ${reps} rep.` : ''}
+                              {reps > 0 ? ` • ⚠️ ${reps} rep.` : ''} • <span className="text-blue-600 font-semibold">📍 Ver pin</span>
                             </p>
-                          </div>
+                          </button>
                           <button
                             onClick={() => marcarResueltoAdmin(p.id)}
                             disabled={adminCargando}
