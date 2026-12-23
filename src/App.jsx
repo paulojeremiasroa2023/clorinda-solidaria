@@ -152,6 +152,7 @@ export default function App() {
   // Tarjeta del punto seleccionado
   const [puntoActivo, setPuntoActivo] = useState(null);
   const [puntoHistoriaIG, setPuntoHistoriaIG] = useState(null);
+  const [fotoAmpliada, setFotoAmpliada] = useState(null);
   const [mostrandoCierre, setMostrandoCierre] = useState(false);
   const [ultimos4, setUltimos4] = useState('');
   const [cerrandoPunto, setCerrandoPunto] = useState(false);
@@ -1177,13 +1178,20 @@ export default function App() {
               </div>
 
               {puntoActivo.foto_url && (
-                <a href={puntoActivo.foto_url} target="_blank" rel="noreferrer" className="block">
+                <button
+                  type="button"
+                  onClick={() => setFotoAmpliada({ url: puntoActivo.foto_url, titulo: puntoActivo.titulo })}
+                  className="block w-full relative overflow-hidden rounded-xl border bg-slate-900"
+                >
                   <img
                     src={puntoActivo.foto_url}
                     alt={puntoActivo.titulo}
-                    className="w-full h-36 object-cover rounded-xl border"
+                    className="w-full max-h-56 object-contain mx-auto"
                   />
-                </a>
+                  <span className="absolute bottom-1.5 right-1.5 bg-black/65 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                    🔍 Ampliar
+                  </span>
+                </button>
               )}
 
               <p className="text-sm text-slate-700 leading-snug select-text">{puntoActivo.descripcion}</p>
@@ -1348,13 +1356,20 @@ export default function App() {
                   </div>
 
                   {p.foto_url && (
-                    <a href={p.foto_url} target="_blank" rel="noreferrer" className="block">
+                    <button
+                      type="button"
+                      onClick={() => setFotoAmpliada({ url: p.foto_url, titulo: p.titulo })}
+                      className="block w-full relative overflow-hidden rounded-xl border bg-slate-900"
+                    >
                       <img
                         src={p.foto_url}
                         alt={p.titulo}
-                        className="w-full h-36 object-cover rounded-xl border"
+                        className="w-full max-h-56 object-contain mx-auto"
                       />
-                    </a>
+                      <span className="absolute bottom-1.5 right-1.5 bg-black/65 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                        🔍 Ampliar
+                      </span>
+                    </button>
                   )}
 
                   <div>
@@ -1760,6 +1775,30 @@ export default function App() {
         linkParam="donacion"
         onClose={() => setPuntoHistoriaIG(null)}
       />
+
+      {fotoAmpliada && (
+        <div
+          className="fixed inset-0 bg-black/90 z-[2600] flex flex-col items-center justify-center p-3 backdrop-blur-sm"
+          onClick={() => setFotoAmpliada(null)}
+        >
+          <div className="w-full max-w-2xl flex items-center justify-between gap-2 pb-2 text-white">
+            <p className="text-xs font-semibold truncate">{fotoAmpliada.titulo || 'Foto'}</p>
+            <button
+              type="button"
+              onClick={() => setFotoAmpliada(null)}
+              className="bg-white/15 active:bg-white/25 text-white font-bold text-xs px-3 py-1.5 rounded-full shrink-0"
+            >
+              ✕ Cerrar
+            </button>
+          </div>
+          <img
+            src={fotoAmpliada.url}
+            alt={fotoAmpliada.titulo || 'Foto ampliada'}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82dvh] object-contain rounded-xl shadow-2xl"
+          />
+        </div>
+      )}
 
       {modalAdmin && (
         <div className="fixed inset-0 bg-black/60 z-[2000] flex items-end sm:items-center justify-center p-2">

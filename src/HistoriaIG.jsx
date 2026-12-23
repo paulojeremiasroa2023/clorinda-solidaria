@@ -91,13 +91,13 @@ function dibujarFotoCover(ctx, img, x, y, w, h, radius) {
   trazarRectRedondeado(ctx, x, y, w, h, radius);
   ctx.clip();
 
+  // Fondo difuminado suave para rellenar los bordes si la foto es vertical
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(x, y, w, h);
+
   const imgRatio = img.width / img.height;
   const boxRatio = w / h;
-  let sx = 0;
-  let sy = 0;
-  let sw = img.width;
-  let sh = img.height;
-
+  let sx = 0, sy = 0, sw = img.width, sh = img.height;
   if (imgRatio > boxRatio) {
     sw = img.height * boxRatio;
     sx = (img.width - sw) / 2;
@@ -106,7 +106,22 @@ function dibujarFotoCover(ctx, img, x, y, w, h, radius) {
     sy = (img.height - sh) / 2;
   }
 
-  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  ctx.save();
+  ctx.filter = 'blur(18px)';
+  ctx.drawImage(img, sx, sy, sw, sh, x - 20, y - 20, w + 40, h + 40);
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+  ctx.fillRect(x, y, w, h);
+
+  // Foto completa centrada sin recortar
+  const scale = Math.min(w / img.width, h / img.height);
+  const dw = img.width * scale;
+  const dh = img.height * scale;
+  const dx = x + (w - dw) / 2;
+  const dy = y + (h - dh) / 2;
+  ctx.drawImage(img, dx, dy, dw, dh);
+
   ctx.restore();
 }
 
