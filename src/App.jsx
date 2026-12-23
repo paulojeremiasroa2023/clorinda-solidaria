@@ -46,12 +46,7 @@ const limpiarTel = (t) => {
   return n.startsWith('54') ? n : `549${n}`;
 };
 
-const estaVigente = (p) => {
-  if (!p.created_at) return true;
-  const maxHoras = CATEGORIAS[p.categoria]?.horas || 48;
-  const diffHoras = (Date.now() - new Date(p.created_at).getTime()) / 3600000;
-  return diffHoras <= maxHoras;
-};
+const estaVigente = () => true;
 
 const tiempoAtras = (fecha) => {
   if (!fecha) return '';
