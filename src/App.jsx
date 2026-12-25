@@ -4,6 +4,7 @@ import { AdminDonacionesPanel, AdminRendicionesPanel } from './AdminTransparenci
 import L from './leaflet-setup';
 import RioClima from './RioClima';
 import DonarExterior from './DonarExterior';
+import ModalCompartirMapa from './CompartirMapaIG';
 import 'leaflet.markercluster';
 import { createClient } from '@supabase/supabase-js';
 
@@ -159,6 +160,7 @@ export default function App() {
   const [modalEmerg, setModalEmerg] = useState(false);
   const [modalTransparencia, setModalTransparencia] = useState(false);
   const [modalAdmin, setModalAdmin] = useState(false);
+  const [modalCompartir, setModalCompartir] = useState(false);
   const [eligiendoMapa, setEligiendoMapa] = useState(false);
 
   // Form publicar y donar
@@ -1132,7 +1134,7 @@ export default function App() {
                   </button>
                 </div>
                 <button
-                  onClick={compartirMapaGeneral}
+                  onClick={() => setModalCompartir(true)}
                   className="pointer-events-auto bg-emerald-600 text-white text-xs font-bold px-3.5 py-2.5 rounded-full shadow-lg"
                 >
                   📲 Compartir
@@ -1794,6 +1796,16 @@ export default function App() {
           />
         </div>
       )}
+
+      <ModalCompartirMapa
+        abierto={modalCompartir}
+        onClose={() => setModalCompartir(false)}
+        puntos={puntos}
+        categorias={CATEGORIAS}
+        totalDonado={totalDonado}
+        rendicionesCount={rendiciones.length}
+        onCompartirWhatsApp={compartirMapaGeneral}
+      />
 
       {modalAdmin && (
         <div className="fixed inset-0 bg-black/60 z-[2000] flex items-end sm:items-center justify-center p-2">
