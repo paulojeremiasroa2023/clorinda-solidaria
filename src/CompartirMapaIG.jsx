@@ -42,8 +42,8 @@ async function cargarImagenCors(url) {
 
 async function cargarTileMapa(z, x, y) {
   const urls = [
-    `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png`,
     `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
   ];
   for (const u of urls) {
     try {
@@ -75,17 +75,17 @@ async function obtenerAlturaRio() {
   }
 }
 
-async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
+async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias) {
   ctx.save();
   trazarRectRedondeado(ctx, x, y, w, h, 34);
   ctx.clip();
 
-  // Fondo por si algún tile demora o falla
+  // Fondo suave mientras cargan tiles
   ctx.fillStyle = '#e2e8f0';
   ctx.fillRect(x, y, w, h);
 
   const z = 13;
-  const tileDrawSize = 360;
+  const tileDrawSize = 300;
   const center = latLngToTile(CLORINDA_CENTER.lat, CLORINDA_CENTER.lng, z);
   const cx = x + w / 2;
   const cy = y + h / 2;
@@ -112,12 +112,12 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
     ctx.drawImage(img, dx, dy, tileDrawSize + 0.5, tileDrawSize + 0.5);
   }
 
-  // Viñeta suave arriba y abajo para destacar badges
-  const topFade = ctx.createLinearGradient(0, y, 0, y + 100);
-  topFade.addColorStop(0, 'rgba(15, 23, 42, 0.38)');
+  // Viñeta suave arriba para destacar el título del mapa
+  const topFade = ctx.createLinearGradient(0, y, 0, y + 96);
+  topFade.addColorStop(0, 'rgba(15, 23, 42, 0.35)');
   topFade.addColorStop(1, 'rgba(15, 23, 42, 0)');
   ctx.fillStyle = topFade;
-  ctx.fillRect(x, y, w, 100);
+  ctx.fillRect(x, y, w, 96);
 
   // Dibujar pines activos (SOS arriba de todo)
   const lista = Array.isArray(puntos) ? [...puntos] : [];
@@ -141,7 +141,7 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
     ctx.shadowBlur = 10;
     ctx.shadowOffsetY = 4;
     ctx.beginPath();
-    ctx.arc(px, py, 21, 0, Math.PI * 2);
+    ctx.arc(px, py, 20, 0, Math.PI * 2);
     ctx.fillStyle = cat.color || '#dc2626';
     ctx.fill();
     ctx.lineWidth = 4;
@@ -151,7 +151,7 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '20px system-ui, -apple-system, sans-serif';
+    ctx.font = '19px system-ui, -apple-system, sans-serif';
     ctx.fillText(cat.emoji || '📍', px, py + 1);
   }
 
@@ -159,7 +159,7 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
 
   // Etiqueta superior izquierda sobre el mapa
   const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-  const labelMapa = `🗺️ Mapa en vivo • Clorinda (${lista.length} puntos)`;
+  const labelMapa = `🗺️ Mapa en vivo • Clorinda`;
   ctx.font = `800 24px ${FONT}`;
   const pillW = Math.min(w - 36, ctx.measureText(labelMapa).width + 38);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
@@ -170,20 +170,6 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
   ctx.fillStyle = '#ffffff';
   ctx.fillText(labelMapa, x + 37, y + 50);
 
-  // Etiqueta de altura del río si está disponible
-  if (alturaRio) {
-    const labelRio = `🌊 Río: ${alturaRio} m`;
-    ctx.font = `800 24px ${FONT}`;
-    const rioW = ctx.measureText(labelRio).width + 36;
-    ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
-    trazarRectRedondeado(ctx, x + w - rioW - 18, y + 18, rioW, 48, 24);
-    ctx.fill();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(labelRio, x + w - rioW / 2 - 18, y + 50);
-  }
-
   ctx.restore();
 
   // Borde exterior del mapa
@@ -193,7 +179,7 @@ async function dibujarMapaReal(ctx, x, y, w, h, puntos, categorias, alturaRio) {
   ctx.stroke();
 }
 
-async function generarPlacaPagina(puntos, categorias, totalDonado, rendicionesCount) {
+async function generarPlacaPagina(puntos, categorias) {
   const W = 1080;
   const H = 1920;
   const canvas = document.createElement('canvas');
@@ -246,16 +232,21 @@ async function generarPlacaPagina(puntos, categorias, totalDonado, rendicionesCo
       border: 'rgba(96, 165, 250, 0.55)',
       color: '#ffffff',
     },
-    {
-      valor: `$${Number(totalDonado || 0).toLocaleString('es-AR')}`,
-      label:
-        rendicionesCount > 0
-          ? `Recaudado • ${rendicionesCount} rendiciones`
-          : 'Recaudado transparente',
-      bg: 'rgba(6, 78, 59, 0.62)',
-      border: 'rgba(52, 211, 153, 0.55)',
-      color: '#a7f3d0',
-    },
+    alturaRio
+      ? {
+          valor: `🌊 Río: ${alturaRio} m`,
+          label: 'Puerto Pilcomayo en vivo',
+          bg: 'rgba(153, 27, 27, 0.62)',
+          border: 'rgba(248, 113, 113, 0.65)',
+          color: '#fecaca',
+        }
+      : {
+          valor: '🤝 100% Vecinal',
+          label: 'Gratis y abierto 24 hs',
+          bg: 'rgba(6, 78, 59, 0.62)',
+          border: 'rgba(52, 211, 153, 0.55)',
+          color: '#a7f3d0',
+        },
   ];
 
   stats.forEach((s, i) => {
@@ -280,7 +271,7 @@ async function generarPlacaPagina(puntos, categorias, totalDonado, rendicionesCo
   // Mapa real con pines activos
   const mapY = 382;
   const mapH = 515;
-  await dibujarMapaReal(ctx, padX, mapY, contentW, mapH, puntos, categorias, alturaRio);
+  await dibujarMapaReal(ctx, padX, mapY, contentW, mapH, puntos, categorias);
 
   // Tarjeta blanca con todo lo que tiene la página
   const cardY = mapY + mapH + 30;
@@ -408,8 +399,6 @@ export default function ModalCompartirMapa({
   onClose,
   puntos,
   categorias,
-  totalDonado,
-  rendicionesCount,
   onCompartirWhatsApp,
 }) {
   const [previewUrl, setPreviewUrl] = useState('');
@@ -429,7 +418,7 @@ export default function ModalCompartirMapa({
     setBlobImg(null);
     setPreviewUrl('');
 
-    generarPlacaPagina(puntos, categorias, totalDonado, rendicionesCount)
+    generarPlacaPagina(puntos, categorias)
       .then((blob) => {
         if (cancelado) return;
         urlCreada = URL.createObjectURL(blob);
@@ -447,7 +436,7 @@ export default function ModalCompartirMapa({
       cancelado = true;
       if (urlCreada) URL.revokeObjectURL(urlCreada);
     };
-  }, [abierto, puntos, categorias, totalDonado, rendicionesCount]);
+  }, [abierto, puntos, categorias]);
 
   if (!abierto) return null;
 
