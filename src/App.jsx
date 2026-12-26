@@ -147,6 +147,25 @@ export default function App() {
 
   // Tarjeta del punto seleccionado
   const [puntoActivo, setPuntoActivo] = useState(null);
+  const [captcha, setCaptcha] = useState(null);
+  const [captchaResp, setCaptchaResp] = useState('');
+  const [honeypot, setHoneypot] = useState('');
+
+  const cargarCaptcha = async () => {
+    try {
+      const r = await fetch('/api/crear-punto', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      setCaptcha(d);
+      setCaptchaResp('');
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (modalForm && !captcha) {
+      cargarCaptcha();
+    }
+  }, [modalForm]);
   const [puntoHistoriaIG, setPuntoHistoriaIG] = useState(null);
   const [fotoAmpliada, setFotoAmpliada] = useState(null);
   const [mostrandoCierre, setMostrandoCierre] = useState(false);
@@ -320,7 +339,10 @@ export default function App() {
         setModalForm(true);
         return;
       }
-      setModalForm(false);
+      setCaptcha(null);
+    setCaptchaResp('');
+    setHoneypot('');
+    setModalForm(false);
       setModalDonar(false);
       setModalEmerg(false);
       setModalTransparencia(false);
@@ -577,6 +599,11 @@ export default function App() {
       alert('Ingresá un número de WhatsApp válido (con característica, ej: 3718...).');
       return;
     }
+    if (!captcha || !captchaResp.trim()) {
+      alert('Resolvé la suma de verificación anti-bots antes de publicar.');
+      if (!captcha) cargarCaptcha();
+      return;
+    }
 
     setGuardando(true);
     let foto_url = null;
@@ -590,19 +617,36 @@ export default function App() {
       return;
     }
 
-    const { error } = await supabase.from('puntos_ayuda').insert([
-      {
-        ...form,
-        titulo: form.titulo.trim(),
-        descripcion: form.descripcion.trim(),
-        telefono: form.telefono.trim(),
-        foto_url,
-      },
-    ]);
+    let errorMsg = '';
+    try {
+      const resp = await fetch('/api/crear-punto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          categoria: form.categoria,
+          titulo: form.titulo.trim(),
+          descripcion: form.descripcion.trim(),
+          telefono: form.telefono.trim(),
+          lat: form.lat,
+          lng: form.lng,
+          foto_url,
+          captcha,
+          captchaResp: captchaResp.trim(),
+          empresa: honeypot,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        errorMsg = data.error || 'No se pudo guardar la publicación.';
+      }
+    } catch {
+      errorMsg = 'Error de conexión. Intentá de nuevo.';
+    }
     setGuardando(false);
 
-    if (error) {
-      alert('Error al guardar: ' + (error.message || 'Intentá de nuevo.'));
+    if (errorMsg) {
+      alert(errorMsg);
+      cargarCaptcha();
       return;
     }
 
@@ -1538,6 +1582,42 @@ export default function App() {
                   </button>
                 </div>
               )}
+            </div>
+
+            <input
+              type="text"
+              name="empresa"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+              className="hidden"
+              aria-hidden="true"
+            />
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-amber-950">
+                  🛡️ Verificación anti-bots:{' '}
+                  {captcha ? `¿Cuánto es ${captcha.a} + ${captcha.b}?` : 'Cargando cálculo...'}
+                </label>
+                <button
+                  type="button"
+                  onClick={cargarCaptcha}
+                  className="text-[11px] font-bold text-amber-800 underline shrink-0"
+                >
+                  Cambiar
+                </button>
+              </div>
+              <input
+                required
+                type="number"
+                inputMode="numeric"
+                placeholder="Escribí el resultado en números"
+                value={captchaResp}
+                onChange={(e) => setCaptchaResp(e.target.value)}
+                className="w-full border border-amber-300 rounded-lg p-2 text-sm bg-white select-text"
+              />
             </div>
 
             <p className="text-[11px] text-slate-500">
