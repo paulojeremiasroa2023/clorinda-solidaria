@@ -160,12 +160,6 @@ export default function App() {
       setCaptchaResp('');
     } catch {}
   };
-
-  useEffect(() => {
-    if (modalForm && !captcha) {
-      cargarCaptcha();
-    }
-  }, [modalForm]);
   const [puntoHistoriaIG, setPuntoHistoriaIG] = useState(null);
   const [fotoAmpliada, setFotoAmpliada] = useState(null);
   const [mostrandoCierre, setMostrandoCierre] = useState(false);
@@ -281,6 +275,12 @@ export default function App() {
     }
   };
 
+
+  useEffect(() => {
+    if (modalForm && !captcha) {
+      cargarCaptcha();
+    }
+  }, [modalForm]);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const est = params.get('donacion');
